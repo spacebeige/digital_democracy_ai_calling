@@ -40,8 +40,10 @@ load_dotenv(AWAAZ_DIR / ".env", override=False)
 from awaaz_recorder import (  # noqa: E402
     CALIBRATION_SECS,
     MicCalibrator,
+    NoiseReducer,
     Recorder,
     TARGET_SR,
+    VADEngine,
     save_wav,
 )
 from src.pipeline.lang_detect import TokenLevelLangDetector  # noqa: E402
@@ -101,12 +103,13 @@ async def run_conversation_loop(max_turns: Optional[int] = None, test_wav: Optio
 
     calibration = None
     recorder = None
+    denoiser = None
     if not test_wav:
         if in_idx is None:
             raise RuntimeError("No input microphone device found")
         print("[CALIBRATING] Sampling ambient noise floor (1.5s)...")
-        calibrator = MicCalibrator(device_index=in_idx, sample_rate=TARGET_SR)
-        calibration = calibrator.calibrate(duration_s=CALIBRATION_SECS)
+        calibrator = MicCalibrator()
+        calibration = calibrator.calibrate(device_index=in_idx, duration_s=CALIBRATION_SECS)
         print(
             f"[CALIBRATED] noise_floor_rms={calibration.noise_floor_rms:.6f} "
             f"quality={calibration.quality_label}"
@@ -117,7 +120,9 @@ async def run_conversation_loop(max_turns: Optional[int] = None, test_wav: Optio
                 "    On macOS, grant Microphone permission to your Terminal app in:\n"
                 "    System Settings → Privacy & Security → Microphone\n"
             )
-        recorder = Recorder(device_index=in_idx, sample_rate=TARGET_SR, vad_method="webrtcvad")
+        vad = VADEngine(aggressiveness=2)
+        denoiser = NoiseReducer()
+        recorder = Recorder(vad=vad, device_index=in_idx)
 
     session = AWAAZSession(
         session_id=f"live-{int(time.time())}",
@@ -157,6 +162,8 @@ async def run_conversation_loop(max_turns: Optional[int] = None, test_wav: Optio
                 print("[WARN] Captured all-zero audio (mic permission or muted); skipping turn.")
                 await asyncio.sleep(1.0)
                 continue
+            if denoiser is not None:
+                audio = denoiser.reduce(audio, TARGET_SR)
             wav_path = os.path.join(tempfile.gettempdir(), f"awaaz_in_{turn}.wav")
             save_wav(audio, wav_path, TARGET_SR)
             cleanup_input = True
