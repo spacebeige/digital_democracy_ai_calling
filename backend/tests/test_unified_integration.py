@@ -238,3 +238,80 @@ class TestSMSAndQRIntegration:
         )
         assert in_resp.status_code == 200
         assert in_resp.json()["body"] == "STATUS TKT-1"
+
+    def test_s3_qr_upload_mocked_boto3(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr("app.services.qr_service.QR_IMAGE_DIR", tmp_path)
+        monkeypatch.setattr("app.services.qr_service.USE_S3_FOR_QR", True)
+        monkeypatch.setattr("app.services.qr_service.AWS_ACCESS_KEY_ID", "AKIA_TEST")
+        monkeypatch.setattr("app.services.qr_service.AWS_SECRET_ACCESS_KEY", "SECRET_TEST")
+        monkeypatch.setattr("app.services.qr_service.AWS_S3_BUCKET_NAME", "my-qr-bucket")
+        monkeypatch.setattr("app.services.qr_service.AWS_S3_REGION", "ap-south-1")
+        monkeypatch.setattr("app.services.qr_service.AWS_S3_QR_PREFIX", "qr")
+        monkeypatch.setattr("app.services.qr_service.AWS_S3_PUBLIC_BASE_URL", "")
+
+        mock_s3 = MagicMock()
+        fake_boto3 = SimpleNamespace(client=MagicMock(return_value=mock_s3))
+        fake_botocore_exc = SimpleNamespace(BotoCoreError=Exception, ClientError=Exception)
+
+        from app.services.qr_service import generate_ticket_qr_media
+
+        with patch.dict(sys.modules, {
+            "boto3": fake_boto3,
+            "botocore": SimpleNamespace(exceptions=fake_botocore_exc),
+            "botocore.exceptions": fake_botocore_exc,
+        }):
+            img_path, s3_url = generate_ticket_qr_media("TKT-S3-01", qr_link="https://example.gov.in/t/1")
+
+        assert img_path.exists()
+        assert s3_url.startswith("https://my-qr-bucket.s3.ap-south-1.amazonaws.com/qr/")
+        mock_s3.upload_file.assert_called_once()
+
+    def test_twilio_mms_fallback_to_text_sms(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr("app.routes.sms_routes.QR_IMAGE_DIR", tmp_path)
+        monkeypatch.setattr("app.services.qr_service.QR_IMAGE_DIR", tmp_path)
+        monkeypatch.setattr("app.routes.sms_routes.TWILIO_PUBLIC_BASE_URL", "https://example.ngrok.io")
+        monkeypatch.setattr("app.services.sms_service.SMS_DRY_RUN", False)
+        monkeypatch.setattr("app.services.sms_service.SMS_MMS_FALLBACK_TO_TEXT", True)
+        monkeypatch.setattr("app.services.sms_service.TWILIO_ACCOUNT_SID", "ACtest123")
+        monkeypatch.setattr("app.services.sms_service.TWILIO_AUTH_TOKEN", "test_auth_token")
+        monkeypatch.setattr("app.services.sms_service.TWILIO_FROM_NUMBER", "+15005550006")
+
+        class FakeTwilioExc(Exception):
+            pass
+
+        mock_client = MagicMock()
+        mock_client.messages.create.side_effect = [
+            FakeTwilioExc("MMS unsupported on trial"),
+            SimpleNamespace(sid="SM_FALLBACK_01", status="queued"),
+        ]
+        fake_twilio_rest = SimpleNamespace(Client=MagicMock(return_value=mock_client))
+        fake_twilio_exc = SimpleNamespace(TwilioException=FakeTwilioExc)
+
+        with patch.dict(sys.modules, {
+            "twilio": SimpleNamespace(rest=fake_twilio_rest, base=SimpleNamespace(exceptions=fake_twilio_exc)),
+            "twilio.rest": fake_twilio_rest,
+            "twilio.base": SimpleNamespace(exceptions=fake_twilio_exc),
+            "twilio.base.exceptions": fake_twilio_exc,
+        }):
+            resp = client.post(
+                "/sms/send-ticket",
+                json={
+                    "to": "9876543210",
+                    "custom_text": "Ticket logged",
+                    "ticket_id": "TKT-MMS-FB-01",
+                    "qr_link": "https://example.gov.in/t/fb",
+                    "include_qr_image": True,
+                    "dry_run": False,
+                },
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["success"] is True
+        assert data["sid"] == "SM_FALLBACK_01"
+        assert "fallback to text SMS" in (data["detail"] or "")
+
+    def test_neon_database_url_detection(self):
+        from app.database import is_neon_database_url
+
+        assert is_neon_database_url("postgresql://user:pass@ep-cool.neon.tech/neondb") is True
+        assert is_neon_database_url("sqlite:///./complaints.db") is False

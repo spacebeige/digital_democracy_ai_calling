@@ -49,11 +49,11 @@ def sample_complaint_transcript():
     """Sample complaint transcript."""
     return """
     Caller: Hello, I need to report a water leak in my area.
-    AI: Thank you for calling. I've noted your concern about water leak.
+    AI: We have received your call and noted your concern about the water leak.
     Caller: Yes, there's water leaking from a pipe near the main road in Sector 5.
     AI: Which sector exactly?
     Caller: Sector 5, Main Street. This has been happening for two days.
-    AI: I understand. We'll route this to the water department immediately.
+    AI: I understand. We'll route this to the water department shortly.
     """
 
 

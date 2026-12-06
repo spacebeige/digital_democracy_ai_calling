@@ -151,6 +151,7 @@ class PostCallAnalysisOutput(BaseModel):
     processing_time_ms: float = Field(..., description="Time taken to process (ms)")
     transcript_length: int = Field(..., description="Number of characters in transcript")
     word_count: int = Field(..., description="Approximate word count")
+    transcript_segments: Optional[List[TranscriptSegment]] = Field(None, description="Optional speaker-labeled segments")
     
     # Raw outputs for debugging
     raw_nlp_output: Optional[Dict[str, Any]] = Field(None, description="Raw NLP classifier output")
@@ -282,7 +283,11 @@ class PostCallAnalyzer:
                     ).get("name", "Unknown"),
                     issue_category=routing_result.issue_category,
                     routing_confidence=routing_result.confidence,
-                    suggested_action=self._action_type_to_action_required(routing_result.action),
+                    suggested_action=(
+                        ActionRequired.ESCALATE_EMERGENCY
+                        if routing_result.is_emergency
+                        else self._action_type_to_action_required(routing_result.action)
+                    ),
                     priority_level=self._priority_to_level(routing_result.routing_data.priority),
                 ),
                 summary=summary,
@@ -294,6 +299,7 @@ class PostCallAnalyzer:
                 processing_time_ms=processing_time_ms,
                 transcript_length=len(analysis_input.full_transcript),
                 word_count=word_count,
+                transcript_segments=analysis_input.transcript_segments,
                 raw_nlp_output=classification_result.model_dump() if classification_result else None,
                 raw_routing_output=routing_result.model_dump() if routing_result else None,
             )

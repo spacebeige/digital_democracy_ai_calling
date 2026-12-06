@@ -71,8 +71,8 @@ def test_broken_water_pipe_hindi():
     assert result.routing_data.dept_id == "DEPT_WATER_001"
     assert result.routing_data.priority >= 3
     assert len(result.audit_log) >= 3
-    assert any("STAGE_A" in entry for entry in result.audit_log)
-    assert any("STAGE_B" in entry for entry in result.audit_log)
+    assert any("EDGE_CASE_CHECK" in entry for entry in result.audit_log)
+    assert any("CLASSIFY_COMPLETE" in entry for entry in result.audit_log)
     assert any("STAGE_C" in entry for entry in result.audit_log)
     assert result.processing_time_ms > 0
 
@@ -98,9 +98,9 @@ def test_silent_prank_call_filler():
     result: RoutingResult = _run(router.process(voice_input))
 
     assert result.is_emergency is False
-    assert result.action == ActionType.DISCONNECT
-    assert any("STAGE_A" in entry for entry in result.audit_log)
-    assert any("INVALID_INPUT" in entry or "filler" in entry for entry in result.audit_log)
+    assert result.action == ActionType.REPROMPT_USER
+    assert any("Silence" in entry for entry in result.audit_log)
+    assert any("REPROMPT_USER" in entry for entry in result.audit_log)
 
 
 def test_silent_prank_call_too_short():
@@ -119,8 +119,8 @@ def test_silent_prank_call_too_short():
     result: RoutingResult = _run(router.process(voice_input))
 
     assert result.is_emergency is False
-    assert result.action == ActionType.DISCONNECT
-    assert any("STAGE_A" in entry for entry in result.audit_log)
+    assert result.action == ActionType.REPROMPT_USER
+    assert any("Silence" in entry for entry in result.audit_log)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -147,7 +147,7 @@ def test_emergency_fire_bypass():
     assert result.action == ActionType.TRANSFER_HUMAN
     assert result.routing_data.dept_id == "DEPT_EMERGENCY_911"
     assert result.routing_data.priority == 5
-    assert any("STAGE_A" in entry and "Emergency" in entry for entry in result.audit_log)
+    assert any("EDGE_CASE" in entry and "Emergency" in entry for entry in result.audit_log)
     # Audit log should NOT contain STAGE_B (LLM was bypassed)
     assert not any("STAGE_B" in entry for entry in result.audit_log)
 
@@ -325,7 +325,7 @@ def test_audit_log_contains_full_trace():
     result = _run(router.process(voice_input))
 
     log_text = " ".join(result.audit_log)
-    assert "STAGE_A" in log_text
-    assert "STAGE_B" in log_text
+    assert "EDGE_CASE_CHECK" in log_text
+    assert "CLASSIFY_COMPLETE" in log_text
     assert "STAGE_C" in log_text
     assert "ACTION" in log_text

@@ -37,7 +37,7 @@
     "electrical_hazard": [
       "electrocution", "bijli-ka-jhatka", "electric-shock", "short-circuit",
       "power-surge", "electrical-fire", "sparking", "high-voltage", "overload",
-      "current", "bijli", "transformer-burst", "substation-fire"
+      "transformer-burst", "substation-fire"
     ],
     "chemical_hazard": [
       "chemical", "gas-leak", "hazmat", "toxic", "poisoning", "carbon-monoxide",
@@ -62,7 +62,7 @@
       "emergency", "urgent", "urgently", "turant", "jaldi", "immediately",
       "ASAP", "right-now", "right-away", "instantly", "directly", "without-delay",
       "SOS", "mayday", "help", "sahayata", "madad", "bachao", "save-me", "help-me",
-      "calling", "dialing", "emergency-call", "emergency-response", "first-responder",
+      "emergency-call", "emergency-response", "first-responder",
       "critical", "severe", "serious", "grave", "danger", "khatra", "risk", "threat",
       "life-threatening", "fatal", "deadly", "high-priority", "top-priority",
       "खतरनाक", "खतरा", "खतरे", "जोखिम"
