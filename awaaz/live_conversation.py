@@ -165,7 +165,7 @@ async def run_conversation_loop(max_turns: Optional[int] = None, test_wav: Optio
             if denoiser is not None:
                 audio = denoiser.reduce(audio, TARGET_SR)
             wav_path = os.path.join(tempfile.gettempdir(), f"awaaz_in_{turn}.wav")
-            save_wav(audio, wav_path, TARGET_SR)
+            save_wav(audio, TARGET_SR, wav_path)
             cleanup_input = True
 
         print("[STATE] PROCESSING (STT → LangDetect → Groq NLP → Sarvam TTS)")
