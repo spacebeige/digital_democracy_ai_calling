@@ -8,12 +8,14 @@ from datetime import datetime
 from typing import Dict, List, Optional
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import Complaint
+from app.security import AuthenticatedPrincipal, Role, require_roles
+from app.services.idempotency_service import get_idempotent_response, save_idempotent_response
 from app.services.enhanced_summary_service import (
     EnhancedAISummaryService,
     EnhancedSummary,
@@ -86,7 +88,11 @@ class ComplaintResponse(BaseModel):
 @router.post("/process-complaint", response_model=ComplaintResponse)
 async def process_complaint_with_db(
     request: ComplaintRequest,
-    db: Session = Depends(get_db)
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(Role.ADMIN, Role.OPERATOR, Role.CITIZEN)
+    ),
 ):
     """
     Process complaint with ALL features + DATABASE persistence.
@@ -102,6 +108,15 @@ async def process_complaint_with_db(
     """
     try:
         start_time = datetime.now()
+        payload_dict = request.model_dump()
+        cached = get_idempotent_response(
+            db,
+            idempotency_key=idempotency_key,
+            scope="enhanced_process_complaint",
+            payload=payload_dict,
+        )
+        if cached is not None:
+            return cached
         
         # Step 1: Vulgarity Check (fast, lexicon-based)
         vulgarity_check = vulgarity_handler.detect_vulgarity(
@@ -204,7 +219,7 @@ async def process_complaint_with_db(
         latency_ms = (datetime.now() - start_time).total_seconds() * 1000
         logger.info(f"Request processed in {latency_ms:.2f}ms")
         
-        return ComplaintResponse(
+        resp_obj = ComplaintResponse(
             session_id=request.session_id,
             complaint_id=complaint_id,
             vulgarity_check=vulgarity_check,
@@ -215,7 +230,18 @@ async def process_complaint_with_db(
             warning_count=vulgarity_check.warning_count,
             db_saved=db_saved
         )
+        save_idempotent_response(
+            db,
+            idempotency_key=idempotency_key,
+            scope="enhanced_process_complaint",
+            payload=payload_dict,
+            response_data=resp_obj.model_dump(),
+            status_code=200,
+        )
+        return resp_obj
     
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error processing complaint: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error processing complaint: {str(e)}")
@@ -228,7 +254,10 @@ async def get_complaints(
     status: Optional[str] = None,
     urgency: Optional[str] = None,
     language: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST)
+    ),
 ):
     """
     Get list of complaints from database with filters.
@@ -281,7 +310,13 @@ async def get_complaints(
 
 
 @router.get("/complaints/{complaint_id}")
-async def get_complaint(complaint_id: int, db: Session = Depends(get_db)):
+async def get_complaint(
+    complaint_id: int,
+    db: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST)
+    ),
+):
     """Get single complaint by ID."""
     try:
         complaint = db.query(Complaint).filter(Complaint.id == complaint_id).first()
@@ -321,7 +356,8 @@ async def get_complaint(complaint_id: int, db: Session = Depends(get_db)):
 async def update_complaint_status(
     complaint_id: int,
     status: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(require_roles(Role.ADMIN, Role.OPERATOR)),
 ):
     """Update complaint status."""
     try:
@@ -344,7 +380,12 @@ async def update_complaint_status(
 
 
 @router.get("/analytics/summary")
-async def get_analytics_summary(db: Session = Depends(get_db)):
+async def get_analytics_summary(
+    db: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST)
+    ),
+):
     """Get analytics summary from database."""
     try:
         total = db.query(Complaint).count()

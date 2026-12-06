@@ -1,17 +1,27 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
+
+from app.config import EXPOSE_DOCS, QR_IMAGE_DIR, get_integration_status
 from app.database import Base, engine, verify_database_connection
 from app.middleware.db_middleware import DatabaseSessionMiddleware
+from app.middleware.observability_middleware import ObservabilityAndRateLimitMiddleware
+from app.routes.analysis_routes import router as analysis_router
+from app.routes.auth_routes import router as auth_router
 from app.routes.call_routes import router as call_router
 from app.routes.complaint_routes import router as complaint_router
-from app.routes.router_routes import router as router_router
-from app.routes.analysis_routes import router as analysis_router
 from app.routes.enhanced_grievance_routes import router as enhanced_router
-from app.routes.enhanced_grievance_routes_db import router as enhanced_db_router  # NEW: DB-integrated
+from app.routes.enhanced_grievance_routes_db import router as enhanced_db_router
+from app.routes.router_routes import router as router_router
 from app.routes.sms_routes import router as sms_router
-from app.config import QR_IMAGE_DIR, get_integration_status
+from app.security import Role, require_roles
 
-app = FastAPI(title="Digital Democracy AI - Unified Voice & SMS Platform")
+app = FastAPI(
+    title="Digital Democracy AI - Unified Voice & SMS Platform",
+    docs_url="/docs" if EXPOSE_DOCS else None,
+    redoc_url="/redoc" if EXPOSE_DOCS else None,
+    openapi_url="/openapi.json" if EXPOSE_DOCS else None,
+)
+app.add_middleware(ObservabilityAndRateLimitMiddleware)
 app.add_middleware(DatabaseSessionMiddleware)
 
 
@@ -19,11 +29,12 @@ app.add_middleware(DatabaseSessionMiddleware)
 def startup() -> None:
     Base.metadata.create_all(bind=engine)
 
+
 @app.get("/")
 def health_check():
     return {
         "status": "running",
-        "version": "5.0.0-unified",
+        "version": "5.1.0-staging-hardened",
         "features": [
             "vulgarity_detection",
             "state_schemes_mapping",
@@ -35,6 +46,8 @@ def health_check():
             "low_latency_caching",
             "ai_voice_calling",
             "twilio_sms_qr_dispatch",
+            "jwt_rbac_security",
+            "idempotency_and_opt_out",
         ],
         "integrations": get_integration_status(),
     }
@@ -54,17 +67,42 @@ def system_health():
     }
 
 
-@app.get("/db-health")
+@app.get(
+    "/db-health",
+    dependencies=[Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST))],
+)
 def db_health_check():
     verify_database_connection()
     return {"status": "ok"}
 
-app.include_router(complaint_router, prefix="/complaints")
-app.include_router(call_router, prefix="/calls")
-app.include_router(router_router)
-app.include_router(analysis_router)
-app.include_router(enhanced_db_router)  # DB-integrated routes (takes precedence for /process-complaint)
-app.include_router(enhanced_router)  # Additional enhanced routes (/check-vulgarity, /get-state-schemes, etc.)
+
+app.include_router(auth_router)
+app.include_router(
+    complaint_router,
+    prefix="/complaints",
+    dependencies=[Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.CITIZEN))],
+)
+app.include_router(
+    call_router,
+    prefix="/calls",
+    dependencies=[Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.CITIZEN))],
+)
+app.include_router(
+    router_router,
+    dependencies=[Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST))],
+)
+app.include_router(
+    analysis_router,
+    dependencies=[Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST))],
+)
+app.include_router(
+    enhanced_db_router,
+    dependencies=[Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST, Role.CITIZEN))],
+)
+app.include_router(
+    enhanced_router,
+    dependencies=[Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST, Role.CITIZEN))],
+)
 app.include_router(sms_router, prefix="/sms")
 
 QR_IMAGE_DIR.mkdir(parents=True, exist_ok=True)

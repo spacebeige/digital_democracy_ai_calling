@@ -216,12 +216,42 @@ def validate_twilio_signature(
     signature: str,
     auth_token: str | None = None,
 ) -> bool:
-    """Validate an X-Twilio-Signature header using HMAC-SHA1."""
+    """Validate an X-Twilio-Signature header using Twilio's RequestValidator (or HMAC-SHA1 fallback)."""
     token = (auth_token if auth_token is not None else TWILIO_AUTH_TOKEN) or ""
     if not token or not signature:
         return False
 
-    data = url + "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
-    digest = hmac.new(token.encode("utf-8"), data.encode("utf-8"), hashlib.sha1).digest()
-    expected = base64.b64encode(digest).decode("utf-8")
-    return hmac.compare_digest(expected, signature.strip())
+    sig = signature.strip()
+    try:
+        from twilio.request_validator import RequestValidator
+
+        return bool(RequestValidator(token).validate(url, params, sig))
+    except ImportError:
+        data = url + "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
+        digest = hmac.new(token.encode("utf-8"), data.encode("utf-8"), hashlib.sha1).digest()
+        expected = base64.b64encode(digest).decode("utf-8")
+        return hmac.compare_digest(expected, sig)
+
+
+_OPT_OUT_KEYWORDS = {
+    "stop", "stopall", "unsubscribe", "cancel", "end", "quit",
+    "रोकें", "बंद", "बंद करें",
+}
+_OPT_IN_KEYWORDS = {"start", "yes", "unstop", "subscribe", "शुरू"}
+_HELP_KEYWORDS = {"help", "info", "मदद", "सहायता"}
+
+
+def normalize_sms_number(phone: str) -> str:
+    return _normalize_sms_number(phone)
+
+
+def classify_inbound_keyword(body: str) -> str:
+    """Classify inbound SMS compliance keywords: OPT_OUT, OPT_IN, HELP, or MESSAGE."""
+    tokens = {tok.strip(".,!?") for tok in (body or "").strip().lower().split() if tok.strip()}
+    if tokens & _OPT_OUT_KEYWORDS:
+        return "OPT_OUT"
+    if tokens & _OPT_IN_KEYWORDS:
+        return "OPT_IN"
+    if tokens & _HELP_KEYWORDS:
+        return "HELP"
+    return "MESSAGE"

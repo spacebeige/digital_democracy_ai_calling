@@ -76,12 +76,39 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROK_API_KEY = os.getenv("GROK_API_KEY", "")
 ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
 
+# ─────────────────────────────────────────────────────────────────────
+# Security, Auth, Rate Limiting & Environment Posture
+# ─────────────────────────────────────────────────────────────────────
+ENVIRONMENT = os.getenv("ENVIRONMENT", "development").strip().lower()
+IS_PRODUCTION = ENVIRONMENT == "production"
+EXPOSE_DOCS = _as_bool(os.getenv("EXPOSE_DOCS", "false" if IS_PRODUCTION else "true"))
+
+_RAW_JWT_SECRET = os.getenv("JWT_SECRET_KEY", "").strip()
+if not _RAW_JWT_SECRET:
+    if IS_PRODUCTION:
+        raise RuntimeError("JWT_SECRET_KEY must be set when ENVIRONMENT=production")
+    _RAW_JWT_SECRET = "dev-insecure-jwt-secret-change-in-production"
+    logger.warning("JWT_SECRET_KEY not set; using ephemeral development fallback.")
+
+JWT_SECRET_KEY = _RAW_JWT_SECRET
+JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+JWT_ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
+
+RATE_LIMIT_ENABLED = _as_bool(os.getenv("RATE_LIMIT_ENABLED", "true"))
+RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "60"))
+RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+
+TWILIO_WEBHOOK_STRICT = _as_bool(
+    os.getenv("TWILIO_WEBHOOK_STRICT", "true" if IS_PRODUCTION else "false")
+)
+
 
 def get_integration_status() -> dict:
     """Return non-secret capability readiness flags for health/diagnostics."""
     twilio_ready = bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER)
     s3_ready = bool(AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY and AWS_S3_BUCKET_NAME)
     return {
+        "environment": ENVIRONMENT,
         "sarvam_nlp": "configured" if SARVAM_API_KEY and not USE_MOCK_NLP else "mock_mode",
         "groq_llm": "configured" if GROQ_API_KEY else "disabled",
         "grok_schemes": "configured" if GROK_API_KEY else "fallback_local",

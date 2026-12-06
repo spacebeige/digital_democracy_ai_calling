@@ -20,10 +20,22 @@ import pytest
 
 from app.database import Base, engine
 from app.main import app
+from app.security import Role, create_access_token, rate_limiter
 
 
 Base.metadata.create_all(bind=engine)
 client = TestClient(app)
+
+
+def _auth_headers(role: Role = Role.ADMIN, sub: str = "test-admin") -> dict[str, str]:
+    token = create_access_token(subject=sub, role=role.value)
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    rate_limiter.reset()
+    yield
 
 
 def _twilio_sig(url: str, params: dict[str, str], token: str) -> str:
@@ -48,14 +60,14 @@ class TestSystemHealth:
         assert resp.json()["status"] == "ok"
         assert resp.json()["database"] == "connected"
 
-        db_resp = client.get("/db-health")
+        db_resp = client.get("/db-health", headers=_auth_headers(Role.ADMIN))
         assert db_resp.status_code == 200
         assert db_resp.json()["status"] == "ok"
 
 
 class TestVoiceAndRouting:
     def test_calls_health(self):
-        resp = client.get("/calls/health")
+        resp = client.get("/calls/health", headers=_auth_headers(Role.OPERATOR))
         assert resp.status_code == 200
         data = resp.json()
         assert "services" in data
@@ -70,6 +82,7 @@ class TestVoiceAndRouting:
                 "/calls/handle-turn",
                 files={"audio_file": ("test.wav", b"RIFFmockaudio", "audio/wav")},
                 data={"call_id": "+919876543210"},
+                headers=_auth_headers(Role.CITIZEN),
             )
         assert resp.status_code == 200
         data = resp.json()
@@ -78,7 +91,7 @@ class TestVoiceAndRouting:
         assert isinstance(data["complaint_id"], int)
 
     def test_smart_router_health_and_route(self):
-        health = client.get("/v1/router/health")
+        health = client.get("/v1/router/health", headers=_auth_headers(Role.ANALYST))
         assert health.status_code == 200
 
         resp = client.post(
@@ -89,6 +102,7 @@ class TestVoiceAndRouting:
                 "caller_phone": "+919876543210",
                 "location": "Pune",
             },
+            headers=_auth_headers(Role.OPERATOR),
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -106,13 +120,17 @@ class TestEnhancedGrievanceAndAnalysis:
                 "phone_number": "+919876543211",
                 "state_code": "MH",
             },
+            headers=_auth_headers(Role.CITIZEN),
         )
         assert resp.status_code == 200
         data = resp.json()
         assert data["db_saved"] is True
         assert data["complaint_id"] is not None
 
-        fetched = client.get(f"/api/v1/enhanced/complaints/{data['complaint_id']}")
+        fetched = client.get(
+            f"/api/v1/enhanced/complaints/{data['complaint_id']}",
+            headers=_auth_headers(Role.ANALYST),
+        )
         assert fetched.status_code == 200
         assert fetched.json()["id"] == data["complaint_id"]
 
@@ -127,6 +145,7 @@ class TestEnhancedGrievanceAndAnalysis:
                 "caller_phone": "+919876543212",
                 "detected_language": "en",
             },
+            headers=_auth_headers(Role.ANALYST),
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -136,7 +155,7 @@ class TestEnhancedGrievanceAndAnalysis:
 
 class TestSMSAndQRIntegration:
     def test_sms_health(self):
-        resp = client.get("/sms/health")
+        resp = client.get("/sms/health", headers=_auth_headers(Role.OPERATOR))
         assert resp.status_code == 200
         assert resp.json()["status"] == "ok"
 
@@ -160,6 +179,7 @@ class TestSMSAndQRIntegration:
                 "priority": "HIGH",
                 "status": "pending",
             },
+            headers=_auth_headers(Role.OPERATOR),
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -175,7 +195,9 @@ class TestSMSAndQRIntegration:
         monkeypatch.setattr("app.services.sms_service.TWILIO_AUTH_TOKEN", "test_auth_token")
         monkeypatch.setattr("app.services.sms_service.TWILIO_FROM_NUMBER", "+15005550006")
 
-        mock_msg = SimpleNamespace(sid="SM1234567890", status="queued")
+        from uuid import uuid4
+        mock_sid = f"SM{uuid4().hex[:12]}"
+        mock_msg = SimpleNamespace(sid=mock_sid, status="queued")
         mock_client_instance = MagicMock()
         mock_client_instance.messages.create.return_value = mock_msg
         mock_client_cls = MagicMock(return_value=mock_client_instance)
@@ -199,11 +221,12 @@ class TestSMSAndQRIntegration:
                     "include_qr_image": False,
                     "dry_run": False,
                 },
+                headers=_auth_headers(Role.OPERATOR),
             )
         assert resp.status_code == 200
         data = resp.json()
         assert data["success"] is True
-        assert data["sid"] == "SM1234567890"
+        assert data["sid"] == mock_sid
         assert data["status"] == "queued"
 
     def test_twilio_webhook_signature_validation(self, monkeypatch: pytest.MonkeyPatch):
@@ -279,10 +302,12 @@ class TestSMSAndQRIntegration:
         class FakeTwilioExc(Exception):
             pass
 
+        from uuid import uuid4
+        fb_sid = f"SM_FB_{uuid4().hex[:10]}"
         mock_client = MagicMock()
         mock_client.messages.create.side_effect = [
             FakeTwilioExc("MMS unsupported on trial"),
-            SimpleNamespace(sid="SM_FALLBACK_01", status="queued"),
+            SimpleNamespace(sid=fb_sid, status="queued"),
         ]
         fake_twilio_rest = SimpleNamespace(Client=MagicMock(return_value=mock_client))
         fake_twilio_exc = SimpleNamespace(TwilioException=FakeTwilioExc)
@@ -303,11 +328,12 @@ class TestSMSAndQRIntegration:
                     "include_qr_image": True,
                     "dry_run": False,
                 },
+                headers=_auth_headers(Role.OPERATOR),
             )
         assert resp.status_code == 200
         data = resp.json()
         assert data["success"] is True
-        assert data["sid"] == "SM_FALLBACK_01"
+        assert data["sid"] == fb_sid
         assert "fallback to text SMS" in (data["detail"] or "")
 
     def test_neon_database_url_detection(self):
