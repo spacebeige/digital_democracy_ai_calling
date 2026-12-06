@@ -3,11 +3,23 @@
 import logging
 import asyncio
 import os
+import ssl
 import aiohttp
 import time
 import json
 from typing import Tuple, Optional, List, Dict
 import abc
+
+
+def _make_aiohttp_session() -> aiohttp.ClientSession:
+    """Create an aiohttp ClientSession using certifi CA bundle when available."""
+    try:
+        import certifi
+
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        return aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ctx))
+    except ImportError:
+        return aiohttp.ClientSession()
 
 # Script-based language detection
 try:
@@ -98,7 +110,7 @@ class SarvamLanguageTools:
         payload = {"text": text}
 
         try:
-            async with aiohttp.ClientSession() as session:
+            async with _make_aiohttp_session() as session:
                 async with session.post(self.lang_detect_url, headers=headers, json=payload, timeout=8) as response:
                     response.raise_for_status()
                     result = await response.json()
@@ -135,7 +147,7 @@ class SarvamLanguageTools:
         }
 
         try:
-            async with aiohttp.ClientSession() as session:
+            async with _make_aiohttp_session() as session:
                 async with session.post(self.transliterate_url, headers=headers, json=payload, timeout=8) as response:
                     response.raise_for_status()
                     result = await response.json()
@@ -211,7 +223,7 @@ class HuggingFaceSTT(BaseSTTProvider):
         with open(audio_path, "rb") as f:
             audio_bytes = f.read()
 
-        async with aiohttp.ClientSession() as session:
+        async with _make_aiohttp_session() as session:
             async with session.post(
                 self.api_url, 
                 headers=headers, 
@@ -283,7 +295,7 @@ class GroqWhisperSTT(BaseSTTProvider):
             if language in whisper_iso_to_name:
                 data.add_field('language', language)
 
-        async with aiohttp.ClientSession() as session:
+        async with _make_aiohttp_session() as session:
             async with session.post(
                 self.api_url,
                 headers=headers,
@@ -397,7 +409,7 @@ class ElevenLabsSTT(BaseSTTProvider):
         if lang_code:
             data.add_field("language_code", lang_code)
 
-        async with aiohttp.ClientSession() as session:
+        async with _make_aiohttp_session() as session:
             async with session.post(self.api_url, headers=headers, data=data, timeout=20) as response:
                 response.raise_for_status()
                 try:

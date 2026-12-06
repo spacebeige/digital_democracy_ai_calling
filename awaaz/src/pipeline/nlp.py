@@ -403,6 +403,15 @@ LANGUAGE-SPECIFIC RULES:
             logger.debug(f"Sarvam translation fallback failed: {e}")
             return None
 
+    def _completion_kwargs(self, temperature: float) -> dict:
+        if "gpt-oss" in (self.model or "").lower():
+            return {
+                "max_completion_tokens": max(self.max_tokens, 512),
+                "reasoning_effort": "low",
+                "temperature": temperature,
+            }
+        return {"max_tokens": self.max_tokens, "temperature": temperature}
+
     async def generate(self, user_input: str, session) -> str:
         """Generate LLM response with aggressive language enforcement."""
         if not self.client:
@@ -422,10 +431,9 @@ LANGUAGE-SPECIFIC RULES:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_input},
                 ],
-                max_tokens=self.max_tokens,
-                temperature=0.1,  # VERY LOW for language constraint
+                **self._completion_kwargs(0.1),
             )
-            reply = response.choices[0].message.content.strip()
+            reply = (response.choices[0].message.content or "").strip()
             logger.debug(f"[Gen 1/3] Generated reply ({session_lang}): {reply[:60]}...")
 
             # Check language alignment
@@ -440,10 +448,9 @@ LANGUAGE-SPECIFIC RULES:
                         {"role": "system", "content": strict_system_prompt},
                         {"role": "user", "content": user_input},
                     ],
-                    max_tokens=self.max_tokens,
-                    temperature=0.05,  # EVEN LOWER
+                    **self._completion_kwargs(0.05),
                 )
-                retry_reply = retry.choices[0].message.content.strip()
+                retry_reply = (retry.choices[0].message.content or "").strip()
                 logger.debug(f"[Gen 2/3] Retry reply ({session_lang}): {retry_reply[:60]}...")
                 
                 if self._is_reply_language_aligned(retry_reply, session_lang):
@@ -459,10 +466,9 @@ LANGUAGE-SPECIFIC RULES:
                             {"role": "system", "content": extreme_system_prompt},
                             {"role": "user", "content": user_input},
                         ],
-                        max_tokens=self.max_tokens,
-                        temperature=0.0,  # ABSOLUTE ZERO
+                        **self._completion_kwargs(0.0),
                     )
-                    final_reply = final.choices[0].message.content.strip()
+                    final_reply = (final.choices[0].message.content or "").strip()
                     logger.debug(f"[Gen 3/3] Final reply ({session_lang}): {final_reply[:60]}...")
                     
                     if self._is_reply_language_aligned(final_reply, session_lang):
