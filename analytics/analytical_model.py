@@ -540,7 +540,7 @@ Urgency: {urgency_level.value}
 Provide a concise summary that captures the core issue and urgency level."""
             
             message = self.groq_client.chat.completions.create(
-                model="llama-3.1-8b-instant",
+                model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
                 max_tokens=100,
                 messages=[
                     {"role": "user", "content": prompt}

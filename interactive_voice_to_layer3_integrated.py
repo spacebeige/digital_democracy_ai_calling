@@ -612,7 +612,7 @@ If the message is mostly nonsense/abuse with no clear grievance, politely ask: "
 Respond ONLY in {lang_name} script, ensuring the language of your response matches the language of the user exactly. No bullet points, no markdown, just natural speech."""
         
         message = await groq_client_async.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.2,
             max_tokens=300
@@ -674,7 +674,7 @@ RULES:
 Return ONLY valid JSON, no explanation."""
 
         message = await groq_client_async.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
             max_tokens=400

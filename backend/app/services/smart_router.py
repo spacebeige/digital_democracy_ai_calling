@@ -317,7 +317,7 @@ async def call_sarvam_api(
                     "Content-Type": "application/json",
                 },
                 json={
-                    "model": "sarvam-1",
+                    "model": os.getenv("SARVAM_MODEL", "sarvam-105b"),
                     "messages": [
                         {"role": "system", "content": _SARVAM_SYSTEM_PROMPT},
                         {

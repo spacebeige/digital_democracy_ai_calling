@@ -89,9 +89,9 @@ LANGUAGE_CONFIG = _with_mixed_variants(LANGUAGE_CONFIG)
 class ModelProcessor:
     """LLM-based NLP processor for AWAAZ."""
 
-    def __init__(self, provider: str = "groq", model: str = "llama-3.1-8b-instant"):
+    def __init__(self, provider: str = "groq", model: Optional[str] = None):
         self.provider = provider
-        self.model = model
+        self.model = model or os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
         self.client = None
         self.max_tokens = 150
         self.temperature = 0.2  # LOWERED: Critical for language-only constraint enforcement
