@@ -36,6 +36,7 @@ dmypy.json
 # Environment variables
 .env
 .env.*
+!.env.example
 .env.local
 .env.*.local
 
@@ -69,6 +70,9 @@ Thumbs.db
 # Generated files
 complaint_analysis_*.json
 *.json.tmp
+backend/data/qr/*.png
+backend/app/services/summary_cache/
+*.code-workspace
 
 # Node.js dependencies
 node_modules/

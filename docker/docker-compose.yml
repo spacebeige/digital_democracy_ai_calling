@@ -21,9 +21,22 @@ services:
       - STT_PRIMARY=sarvam
       - TTS_PRIMARY=sarvam
       - LOG_LEVEL=INFO
+      - USE_MOCK_NLP=${USE_MOCK_NLP:-false}
+
+      # SMS & QR (Twilio + Optional S3)
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TWILIO_FROM_NUMBER=${TWILIO_FROM_NUMBER:-}
+      - TWILIO_PUBLIC_BASE_URL=${TWILIO_PUBLIC_BASE_URL:-}
+      - SMS_DRY_RUN=${SMS_DRY_RUN:-true}
+      - USE_S3_FOR_QR=${USE_S3_FOR_QR:-false}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_S3_BUCKET_NAME=${AWS_S3_BUCKET_NAME:-}
+      - AWS_S3_REGION=${AWS_S3_REGION:-us-east-1}
       
       # Database
-      - DATABASE_URL=postgresql://${DB_USER:-ritu}:${DB_PASSWORD:-meera123}@postgres:5432/grievances
+      - DATABASE_URL=postgresql://${DB_USER:-ritu}:${DB_PASSWORD:-ritu123}@postgres:5432/grievances
       - REDIS_URL=redis://redis:6379/0
       
       # System

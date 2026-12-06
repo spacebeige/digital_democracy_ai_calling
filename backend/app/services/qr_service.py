@@ -5,8 +5,6 @@ import json
 from pathlib import Path
 from urllib.parse import quote
 
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError
 import qrcode
 
 from app.config import (
@@ -40,6 +38,12 @@ def _build_s3_public_url(object_key: str) -> str:
 
 
 def _upload_qr_to_s3(file_path: Path) -> str:
+    try:
+        import boto3
+        from botocore.exceptions import BotoCoreError, ClientError
+    except ImportError as exc:
+        raise RuntimeError("boto3 is required when USE_S3_FOR_QR is true. Install with: pip install boto3") from exc
+
     bucket = (AWS_S3_BUCKET_NAME or "").strip()
     if not bucket:
         raise RuntimeError("AWS_S3_BUCKET_NAME is required when USE_S3_FOR_QR is true")

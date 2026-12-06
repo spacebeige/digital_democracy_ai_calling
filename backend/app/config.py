@@ -72,3 +72,20 @@ AWS_S3_BUCKET_NAME = os.getenv("AWS_S3_BUCKET_NAME", "")
 AWS_S3_REGION = os.getenv("AWS_S3_REGION", "us-east-1")
 AWS_S3_QR_PREFIX = os.getenv("AWS_S3_QR_PREFIX", "qr")
 AWS_S3_PUBLIC_BASE_URL = os.getenv("AWS_S3_PUBLIC_BASE_URL", "")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROK_API_KEY = os.getenv("GROK_API_KEY", "")
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
+
+
+def get_integration_status() -> dict:
+    """Return non-secret capability readiness flags for health/diagnostics."""
+    twilio_ready = bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_FROM_NUMBER)
+    s3_ready = bool(AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY and AWS_S3_BUCKET_NAME)
+    return {
+        "sarvam_nlp": "configured" if SARVAM_API_KEY and not USE_MOCK_NLP else "mock_mode",
+        "groq_llm": "configured" if GROQ_API_KEY else "disabled",
+        "grok_schemes": "configured" if GROK_API_KEY else "fallback_local",
+        "elevenlabs_voice": "configured" if ELEVENLABS_API_KEY else "disabled",
+        "twilio_sms": "dry_run" if SMS_DRY_RUN else ("configured" if twilio_ready else "disabled"),
+        "s3_qr_storage": "configured" if (USE_S3_FOR_QR and s3_ready) else ("local_static" if not USE_S3_FOR_QR else "misconfigured"),
+    }

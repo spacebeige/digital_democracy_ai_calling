@@ -9,9 +9,9 @@ from app.routes.analysis_routes import router as analysis_router
 from app.routes.enhanced_grievance_routes import router as enhanced_router
 from app.routes.enhanced_grievance_routes_db import router as enhanced_db_router  # NEW: DB-integrated
 from app.routes.sms_routes import router as sms_router
-from app.config import QR_IMAGE_DIR
+from app.config import QR_IMAGE_DIR, get_integration_status
 
-app = FastAPI(title="Digital Democracy AI - Enhanced Edition with DB")
+app = FastAPI(title="Digital Democracy AI - Unified Voice & SMS Platform")
 app.add_middleware(DatabaseSessionMiddleware)
 
 
@@ -23,7 +23,7 @@ def startup() -> None:
 def health_check():
     return {
         "status": "running",
-        "version": "2.2.1-db-integrated",
+        "version": "5.0.0-unified",
         "features": [
             "vulgarity_detection",
             "state_schemes_mapping",
@@ -32,8 +32,25 @@ def health_check():
             "multilingual_support_20_plus",
             "code_mixing_hinglish_tanglish",
             "database_persistence",
-            "low_latency_caching"
-        ]
+            "low_latency_caching",
+            "ai_voice_calling",
+            "twilio_sms_qr_dispatch",
+        ],
+        "integrations": get_integration_status(),
+    }
+
+
+@app.get("/health")
+def system_health():
+    db_ok = True
+    try:
+        verify_database_connection()
+    except Exception:
+        db_ok = False
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "database": "connected" if db_ok else "error",
+        "integrations": get_integration_status(),
     }
 
 
@@ -46,8 +63,8 @@ app.include_router(complaint_router, prefix="/complaints")
 app.include_router(call_router, prefix="/calls")
 app.include_router(router_router)
 app.include_router(analysis_router)
-app.include_router(enhanced_router)  # Original enhanced routes
-app.include_router(enhanced_db_router)  # NEW: DB-integrated routes
+app.include_router(enhanced_db_router)  # DB-integrated routes (takes precedence for /process-complaint)
+app.include_router(enhanced_router)  # Additional enhanced routes (/check-vulgarity, /get-state-schemes, etc.)
 app.include_router(sms_router, prefix="/sms")
 
 QR_IMAGE_DIR.mkdir(parents=True, exist_ok=True)

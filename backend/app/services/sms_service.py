@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import re
-
-from twilio.base.exceptions import TwilioException
-from twilio.rest import Client
 
 from app.config import (
     SMS_DEFAULT_COUNTRY_CODE,
@@ -84,7 +84,7 @@ def _append_ticket_metadata(lines: list[str], metadata: dict | None) -> None:
 
 
 def _create_twilio_message(
-    client: Client,
+    client,
     to: str,
     body: str,
     media_url: str | None = None,
@@ -137,6 +137,12 @@ def send_ticket_sms(
 
     if not TWILIO_ACCOUNT_SID or not TWILIO_AUTH_TOKEN or not TWILIO_FROM_NUMBER:
         raise RuntimeError("Twilio credentials are missing. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER")
+
+    try:
+        from twilio.base.exceptions import TwilioException
+        from twilio.rest import Client
+    except ImportError as exc:
+        raise RuntimeError("twilio package is required for live SMS dispatch. Install with: pip install twilio") from exc
 
     client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
     try:
@@ -202,3 +208,20 @@ def send_ticket_sms(
         "status": message.status or "queued",
         "sid": message.sid,
     }
+
+
+def validate_twilio_signature(
+    url: str,
+    params: dict[str, str],
+    signature: str,
+    auth_token: str | None = None,
+) -> bool:
+    """Validate an X-Twilio-Signature header using HMAC-SHA1."""
+    token = (auth_token if auth_token is not None else TWILIO_AUTH_TOKEN) or ""
+    if not token or not signature:
+        return False
+
+    data = url + "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
+    digest = hmac.new(token.encode("utf-8"), data.encode("utf-8"), hashlib.sha1).digest()
+    expected = base64.b64encode(digest).decode("utf-8")
+    return hmac.compare_digest(expected, signature.strip())
