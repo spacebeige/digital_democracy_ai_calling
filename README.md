@@ -1,0 +1,37 @@
+# Digital Democracy AI — Unified Voice Calling & SMS Platform (`implementationv5`)
+
+A unified multilingual AI Voice Calling, Grievance Redressal, Smart Routing, and Twilio SMS/QR Ticket Dispatch platform integrating `implementationv4` (Asterisk + AWAAZ voice pipeline) and `implementationv4_sms` (FastAPI SMS/MMS + QR + Managed Postgres/NeonDB).
+
+## Key Capabilities
+
+- **AI Voice & Telephony (`awaaz/`, `asterisk/`, `backend/app/routes/call_routes.py`):**
+  - Asterisk SIP/ARI + AudioSocket real-time voice handling and GSM recording conversion.
+  - Multilingual STT/TTS/NLP across 20+ Indian languages & code-mixed speech (Sarvam AI, Groq, ElevenLabs, Bhashini, HuggingFace, Ollama).
+  - Layer 3 `SmartRouter` (`/v1/router/*`) and Post-Call Analysis (`/api/v1/analysis/*`).
+- **Enhanced Grievance Processing & Persistence (`backend/app/routes/enhanced_grievance_routes_db.py`):**
+  - Vulgarity detection, urgency scoring, state scheme matching, and SQLAlchemy persistence (`SQLite` or `PostgreSQL`/`NeonDB`).
+- **SMS & QR Ticket Dispatch (`backend/app/routes/sms_routes.py`):**
+  - `POST /sms/send-ticket` with E.164 normalization, Twilio SMS/MMS + text fallback, `dry_run` mode, and QR code generation (local `/public/qr` or AWS S3).
+  - `POST /sms/webhook/status` & `POST /sms/webhook/inbound` with `X-Twilio-Signature` HMAC-SHA1 verification.
+
+## Quick Start
+
+```bash
+cp .env.example backend/.env
+pip install -r backend/requirements.txt
+cd backend && uvicorn app.main:app --reload --port 8000
+```
+
+Open `http://localhost:8000/docs` for Swagger UI or `http://localhost:8000/health` for system & integration status.
+
+## Documentation
+
+- [Repository Audit](docs/REPOSITORY_AUDIT.md)
+- [Branch Comparison (`v4` vs `v4_sms`)](docs/BRANCH_COMPARISON.md)
+- [Integration Architecture](docs/INTEGRATION_ARCHITECTURE.md)
+- [API Documentation](docs/API_DOCUMENTATION.md)
+- [Database Integration](docs/DATABASE_INTEGRATION.md)
+- [API Keys & Environment Audit](docs/API_KEYS_AND_ENVIRONMENT.md)
+- [Local Setup Guide](docs/LOCAL_SETUP.md)
+- [Deployment Guide](docs/DEPLOYMENT.md)
+- [Test Report](docs/TEST_REPORT.md)
