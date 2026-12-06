@@ -315,3 +315,75 @@ class TestIdempotencyConcurrencyAndFailures:
             db.commit()
         finally:
             db.close()
+
+    def test_deactivated_user_jwt_immediately_rejected(self):
+        uname = f"deact_{uuid4().hex[:8]}"
+        db = SessionLocal()
+        try:
+            u = User(username=uname, hashed_password=hash_password("Pass12345!"), role=Role.OPERATOR.value, is_active=True)
+            db.add(u)
+            db.commit()
+            db.refresh(u)
+            uid = u.id
+        finally:
+            db.close()
+
+        token = create_access_token(subject=uname, role=Role.OPERATOR.value)
+        assert client.get("/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+
+        # Deactivate user in DB
+        db = SessionLocal()
+        try:
+            u = db.query(User).filter(User.id == uid).first()
+            u.is_active = False
+            db.commit()
+        finally:
+            db.close()
+
+        resp = client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 401
+
+    def test_untrusted_forwarded_host_ignored(self, monkeypatch: pytest.MonkeyPatch):
+        secret = "proxy_sec"
+        monkeypatch.setattr("app.routes.sms_routes.TWILIO_AUTH_TOKEN", secret)
+        monkeypatch.setattr("app.routes.sms_routes.TRUST_PROXY_HEADERS", False)
+        monkeypatch.setattr("app.routes.sms_routes.TWILIO_PUBLIC_BASE_URL", "")
+
+        params = {"MessageSid": f"SM_PRX_{uuid4().hex[:6]}", "MessageStatus": "sent"}
+        # Attacker signs for spoofed host; must be rejected because TRUST_PROXY_HEADERS=false
+        spoofed_sig = _twilio_sig("https://attacker.example/sms/webhook/status", params, secret)
+        resp = client.post(
+            "/sms/webhook/status",
+            data=params,
+            headers={
+                "X-Twilio-Signature": spoofed_sig,
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "attacker.example",
+            },
+        )
+        assert resp.status_code == 403
+
+    def test_ops_and_dashboard_endpoints_rbac(self):
+        assert client.get("/api/v1/ops/overview", headers=_auth(Role.CITIZEN)).status_code == 403
+        assert client.get("/api/v1/ops/audit-logs", headers=_auth(Role.OPERATOR)).status_code == 403
+        assert client.get("/auth/users", headers=_auth(Role.ANALYST)).status_code == 403
+
+        ov = client.get("/api/v1/ops/overview", headers=_auth(Role.ANALYST))
+        assert ov.status_code == 200
+        assert "grievances" in ov.json() and "sms" in ov.json()
+
+        calls = client.get("/api/v1/ops/calls?skip=0&limit=10", headers=_auth(Role.OPERATOR))
+        assert calls.status_code == 200
+        assert "items" in calls.json()
+
+        hist = client.get("/sms/history?skip=0&limit=10", headers=_auth(Role.ANALYST))
+        assert hist.status_code == 200
+        assert "items" in hist.json()
+
+        contacts = client.get("/sms/contacts?skip=0&limit=10", headers=_auth(Role.OPERATOR))
+        assert contacts.status_code == 200
+        assert "items" in contacts.json()
+
+        audit = client.get("/api/v1/ops/audit-logs?skip=0&limit=10", headers=_auth(Role.ADMIN))
+        assert audit.status_code == 200
+        assert "items" in audit.json()

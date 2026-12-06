@@ -101,6 +101,15 @@ RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
 TWILIO_WEBHOOK_STRICT = _as_bool(
     os.getenv("TWILIO_WEBHOOK_STRICT", "true" if IS_PRODUCTION else "false")
 )
+TRUST_PROXY_HEADERS = _as_bool(os.getenv("TRUST_PROXY_HEADERS", "false"))
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000",
+    ).split(",")
+    if origin.strip()
+]
 
 
 def get_integration_status() -> dict:

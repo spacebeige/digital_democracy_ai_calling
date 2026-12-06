@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+import threading
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+from app.config import IS_PRODUCTION
 
 from app.middleware.db_middleware import get_request_db
 from app.models import User
@@ -123,26 +127,105 @@ def create_user(
     return {"id": user.id, "username": user.username, "role": user.role, "is_active": user.is_active}
 
 
+_bootstrap_lock = threading.Lock()
+
+
+class UpdateUserRequest(BaseModel):
+    role: Optional[Role] = None
+    is_active: Optional[bool] = None
+
+
+@router.get("/users")
+def list_users(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    request: Request = None,
+    principal: AuthenticatedPrincipal = Depends(require_roles(Role.ADMIN)),
+) -> dict:
+    db: Session = get_request_db(request)
+    total = db.query(User).count()
+    rows = db.query(User).order_by(User.id.asc()).offset(skip).limit(limit).all()
+    return {
+        "total": total,
+        "skip": skip,
+        "limit": limit,
+        "items": [
+            {
+                "id": u.id,
+                "username": u.username,
+                "role": u.role,
+                "is_active": u.is_active,
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+            for u in rows
+        ],
+    }
+
+
+@router.patch("/users/{user_id}")
+def update_user(
+    user_id: int,
+    payload: UpdateUserRequest,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(Role.ADMIN)),
+) -> dict:
+    db: Session = get_request_db(request)
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if payload.role is not None:
+        user.role = payload.role.value
+    if payload.is_active is not None:
+        if user.username == principal.username and not payload.is_active:
+            raise HTTPException(status_code=400, detail="Cannot deactivate your own account")
+        user.is_active = payload.is_active
+    db.commit()
+    db.refresh(user)
+    record_audit_event(
+        db,
+        request_id=getattr(request.state, "request_id", None),
+        actor=principal.username,
+        role=principal.role,
+        action="USER_UPDATED",
+        resource=f"/auth/users/{user.id}",
+        status_code=200,
+        details=f"role={user.role} is_active={user.is_active}",
+    )
+    return {
+        "id": user.id,
+        "username": user.username,
+        "role": user.role,
+        "is_active": user.is_active,
+    }
+
+
 @router.post("/bootstrap", status_code=201)
 def bootstrap_admin(payload: BootstrapAdminRequest, request: Request) -> dict:
     """Create the initial ADMIN user only when the users table is completely empty."""
-    db: Session = get_request_db(request)
-    if db.query(User).count() > 0:
-        raise HTTPException(status_code=403, detail="Bootstrap disabled: users already exist")
-
     bootstrap_secret = os.getenv("ADMIN_BOOTSTRAP_SECRET", "").strip()
+    if IS_PRODUCTION and not bootstrap_secret:
+        raise HTTPException(status_code=503, detail="ADMIN_BOOTSTRAP_SECRET must be set in production")
     if bootstrap_secret:
         provided = request.headers.get("X-Bootstrap-Secret", "")
         if provided != bootstrap_secret:
             raise HTTPException(status_code=403, detail="Invalid bootstrap secret")
 
-    admin = User(
-        username=payload.username,
-        hashed_password=hash_password(payload.password),
-        role=Role.ADMIN.value,
-        is_active=True,
-    )
-    db.add(admin)
-    db.commit()
-    db.refresh(admin)
+    db: Session = get_request_db(request)
+    with _bootstrap_lock:
+        if db.query(User).count() > 0:
+            raise HTTPException(status_code=403, detail="Bootstrap disabled: users already exist")
+
+        admin = User(
+            username=payload.username,
+            hashed_password=hash_password(payload.password),
+            role=Role.ADMIN.value,
+            is_active=True,
+        )
+        try:
+            db.add(admin)
+            db.commit()
+            db.refresh(admin)
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(status_code=403, detail="Bootstrap disabled: users already exist") from exc
     return {"id": admin.id, "username": admin.username, "role": admin.role}

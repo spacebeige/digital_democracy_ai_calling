@@ -170,9 +170,27 @@ def get_current_user(
         )
 
     claims = decode_access_token(credentials.credentials)
+    username = str(claims["sub"])
+    role = str(claims["role"]).upper()
+
+    # Enforce live user active status and current role when user exists in DB
+    db = getattr(request.state, "db", None)
+    if db is not None:
+        from app.models import User
+
+        db_user = db.query(User).filter(User.username == username).first()
+        if db_user is not None:
+            if not db_user.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="User account is deactivated",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            role = str(db_user.role).upper()
+
     principal = AuthenticatedPrincipal(
-        username=str(claims["sub"]),
-        role=str(claims["role"]).upper(),
+        username=username,
+        role=role,
         scopes=list(claims.get("scopes") or []),
     )
     request.state.actor = principal.username
@@ -196,13 +214,30 @@ def require_roles(*allowed_roles: Role) -> Callable[..., AuthenticatedPrincipal]
 
 
 class SlidingWindowRateLimiter:
-    """Thread-safe in-memory sliding-window rate limiter."""
+    """Thread-safe sliding-window rate limiter (Redis-backed when configured, else process-local)."""
 
     def __init__(self, max_requests: int = RATE_LIMIT_REQUESTS, window_seconds: int = RATE_LIMIT_WINDOW_SECONDS):
         self.max_requests = max_requests
         self.window_seconds = window_seconds
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
+        self._redis_client = None
+
+    def _get_redis(self):
+        if self._redis_client is not None:
+            return self._redis_client
+        import os
+
+        redis_url = (os.getenv("RATE_LIMIT_REDIS_URL") or "").strip()
+        if not redis_url:
+            return None
+        try:
+            import redis
+
+            self._redis_client = redis.Redis.from_url(redis_url, decode_responses=True, socket_timeout=1.0)
+            return self._redis_client
+        except Exception:
+            return None
 
     def reset(self) -> None:
         with self._lock:
@@ -213,6 +248,26 @@ class SlidingWindowRateLimiter:
             return True, 0
         limit = max_requests if max_requests is not None else self.max_requests
         window = window_seconds if window_seconds is not None else self.window_seconds
+
+        rclient = self._get_redis()
+        if rclient is not None:
+            try:
+                now_ms = int(time.time() * 1000)
+                cutoff_ms = now_ms - (window * 1000)
+                rkey = f"rl:{key}"
+                pipe = rclient.pipeline()
+                pipe.zremrangebyscore(rkey, 0, cutoff_ms)
+                pipe.zcard(rkey)
+                pipe.zadd(rkey, {f"{now_ms}:{time.monotonic_ns()}": now_ms})
+                pipe.expire(rkey, window + 1)
+                _, current_count, _, _ = pipe.execute()
+                if int(current_count) >= limit:
+                    return False, max(1, window)
+                return True, 0
+            except Exception:
+                # Fall back to local limiter if Redis is temporarily unreachable
+                pass
+
         now = time.monotonic()
         cutoff = now - window
 

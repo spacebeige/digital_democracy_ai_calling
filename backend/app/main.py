@@ -1,7 +1,8 @@
 from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.config import EXPOSE_DOCS, QR_IMAGE_DIR, get_integration_status
+from app.config import CORS_ORIGINS, EXPOSE_DOCS, QR_IMAGE_DIR, get_integration_status
 from app.database import Base, engine, verify_database_connection
 from app.middleware.db_middleware import DatabaseSessionMiddleware
 from app.middleware.observability_middleware import ObservabilityAndRateLimitMiddleware
@@ -11,6 +12,7 @@ from app.routes.call_routes import router as call_router
 from app.routes.complaint_routes import router as complaint_router
 from app.routes.enhanced_grievance_routes import router as enhanced_router
 from app.routes.enhanced_grievance_routes_db import router as enhanced_db_router
+from app.routes.operations_routes import router as ops_router
 from app.routes.router_routes import router as router_router
 from app.routes.sms_routes import router as sms_router
 from app.security import Role, require_roles
@@ -20,6 +22,13 @@ app = FastAPI(
     docs_url="/docs" if EXPOSE_DOCS else None,
     redoc_url="/redoc" if EXPOSE_DOCS else None,
     openapi_url="/openapi.json" if EXPOSE_DOCS else None,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID", "X-Bootstrap-Secret"],
 )
 app.add_middleware(ObservabilityAndRateLimitMiddleware)
 app.add_middleware(DatabaseSessionMiddleware)
@@ -104,6 +113,7 @@ app.include_router(
     dependencies=[Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST, Role.CITIZEN))],
 )
 app.include_router(sms_router, prefix="/sms")
+app.include_router(ops_router)
 
 QR_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/public/qr", StaticFiles(directory=str(QR_IMAGE_DIR)), name="qr_public")

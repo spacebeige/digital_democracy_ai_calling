@@ -3,7 +3,8 @@ import logging
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -11,6 +12,7 @@ from app.config import (
     IS_PRODUCTION,
     QR_IMAGE_DIR,
     SMS_DRY_RUN,
+    TRUST_PROXY_HEADERS,
     TWILIO_ACCOUNT_SID,
     TWILIO_AUTH_TOKEN,
     TWILIO_FROM_NUMBER,
@@ -186,12 +188,22 @@ def sms_health(
 
 
 def _reconstruct_webhook_url(request: Request) -> str:
-    """Reconstruct external webhook URL behind reverse proxies (X-Forwarded-Proto/Host)."""
-    proto = (request.headers.get("X-Forwarded-Proto") or request.url.scheme).split(",")[0].strip().lower()
-    host = (request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or request.url.netloc).split(",")[0].strip()
+    """Reconstruct external webhook URL safely without trusting arbitrary client headers."""
+    query = f"?{request.url.query}" if request.url.query else ""
+    public_base = (TWILIO_PUBLIC_BASE_URL or "").strip().rstrip("/")
+    if TRUST_PROXY_HEADERS:
+        proto = (request.headers.get("X-Forwarded-Proto") or request.url.scheme).split(",")[0].strip().lower()
+        host = (request.headers.get("X-Forwarded-Host") or request.headers.get("Host") or request.url.netloc).split(",")[0].strip()
+    elif public_base:
+        if IS_PRODUCTION and not public_base.startswith("https://"):
+            raise HTTPException(status_code=403, detail="HTTPS is required for production webhooks")
+        return f"{public_base}{request.url.path}{query}"
+    else:
+        proto = request.url.scheme.lower()
+        host = request.url.netloc
+
     if IS_PRODUCTION and proto != "https":
         raise HTTPException(status_code=403, detail="HTTPS is required for production webhooks")
-    query = f"?{request.url.query}" if request.url.query else ""
     return f"{proto}://{host}{request.url.path}{query}"
 
 
@@ -330,4 +342,124 @@ async def sms_inbound_webhook(request: Request) -> dict:
         "from": from_raw,
         "body": body,
         "compliance_action": classification,
+    }
+
+
+@router.get("/history")
+def list_sms_history(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    status: Optional[str] = None,
+    ticket_id: Optional[str] = None,
+    request: Request = None,
+    principal: AuthenticatedPrincipal = Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST)),
+) -> dict:
+    db: Session = get_request_db(request)
+    query = db.query(SMSDeliveryRecord)
+    if status:
+        query = query.filter(SMSDeliveryRecord.status == status)
+    if ticket_id:
+        query = query.filter(SMSDeliveryRecord.ticket_id.ilike(f"%{ticket_id.strip()}%"))
+    total = query.count()
+    rows = query.order_by(SMSDeliveryRecord.created_at.desc()).offset(skip).limit(limit).all()
+    return {
+        "total": total,
+        "skip": skip,
+        "limit": limit,
+        "items": [
+            {
+                "id": r.id,
+                "ticket_id": r.ticket_id,
+                "session_id": r.session_id,
+                "to_number": r.to_number,
+                "message_sid": r.message_sid,
+                "status": r.status,
+                "error_code": r.error_code,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+class ConsentUpdateRequest(BaseModel):
+    phone_number: str
+    opted_in: bool
+    opted_out: bool
+    reason: Optional[str] = None
+
+
+@router.get("/contacts")
+def list_contacts(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    search: Optional[str] = None,
+    opted_out: Optional[bool] = None,
+    request: Request = None,
+    principal: AuthenticatedPrincipal = Depends(require_roles(Role.ADMIN, Role.OPERATOR, Role.ANALYST)),
+) -> dict:
+    db: Session = get_request_db(request)
+    query = db.query(ConsentRecord)
+    if search:
+        query = query.filter(ConsentRecord.phone_number.ilike(f"%{search.strip()}%"))
+    if opted_out is not None:
+        query = query.filter(ConsentRecord.opted_out == opted_out)
+    total = query.count()
+    rows = query.order_by(ConsentRecord.updated_at.desc()).offset(skip).limit(limit).all()
+    return {
+        "total": total,
+        "skip": skip,
+        "limit": limit,
+        "items": [
+            {
+                "id": c.id,
+                "phone_number": c.phone_number,
+                "opted_in": c.opted_in,
+                "opted_out": c.opted_out,
+                "opt_out_reason": c.opt_out_reason,
+                "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+            }
+            for c in rows
+        ],
+    }
+
+
+@router.post("/contacts/consent")
+def upsert_contact_consent(
+    payload: ConsentUpdateRequest,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(Role.ADMIN, Role.OPERATOR)),
+) -> dict:
+    db: Session = get_request_db(request)
+    try:
+        normalized = normalize_sms_number(payload.phone_number)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    record = db.query(ConsentRecord).filter(ConsentRecord.phone_number == normalized).first()
+    if not record:
+        record = ConsentRecord(phone_number=normalized)
+        db.add(record)
+    record.opted_in = payload.opted_in
+    record.opted_out = payload.opted_out
+    record.opt_out_reason = payload.reason
+    db.commit()
+    db.refresh(record)
+    record_audit_event(
+        db,
+        request_id=getattr(request.state, "request_id", None),
+        actor=principal.username,
+        role=principal.role,
+        action="CONSENT_UPDATED",
+        resource=f"/sms/contacts/consent",
+        status_code=200,
+        details=f"phone={redact_sensitive(normalized)} opted_out={record.opted_out}",
+    )
+    return {
+        "id": record.id,
+        "phone_number": record.phone_number,
+        "opted_in": record.opted_in,
+        "opted_out": record.opted_out,
+        "opt_out_reason": record.opt_out_reason,
     }
