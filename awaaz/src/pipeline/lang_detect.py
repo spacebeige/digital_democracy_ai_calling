@@ -36,9 +36,9 @@ class TokenLevelLangDetector:
         "or": {"native": ["ଅଛି", "କୁ", "ଭୁବନେଶ୍ୱର", "ଓଡିଶା", "ସାହାଯ୍ୟ", "ନାହିଁ", "ଏହା", "ଏବଂ", "କିନ୍ତୁ", "ମୁଁ", "ତୁମେ", "ଆପଣ", "କଣ", "କେଉଁଠାରେ", "କିପରି", "କାହିଁକି", "ମୋର", "କରନ୍ତୁ", "ହେଲା", "ଥିଲା", "ହଁ", "ନା"], "latin": ["achi", "ku", "bhubaneswar", "odisha", "sahajjya", "nahi", "eha"]},
         "sa": {"native": ["अस्ति", "कस्य", "नमस्ते", "संस्कृतम्", "सहायता", "नास्ति", "एतत्", "च", "किन्तु", "अहम्", "त्वम्", "भवान्", "किम्", "कुत्र", "कथम्", "किमर्थम्", "मम", "करोतु", "आसीत्", "आम", "न"], "latin": ["asti", "kasya", "namaste", "sanskrit", "sahayata", "nasti", "etat"]},
         "mai": {"native": ["छै", "कें", "दरभंगा", "मिथिला", "मदद", "नइखे", "एह", "अछि", "हम", "अहाँ", "कियैक", "आ", "मुदा", "की", "कतय", "केना", "हमर", "करू", "भेल", "छल", "हँ", "नै"], "latin": ["chai", "ken", "darbhanga", "mithila", "madad", "naikhe", "eh"]},
-        "bho": {"native": ["है", "को", "वाराणसी", "भोजपुर", "मदद", "नहीं", "यह", "बा", "रउवा", "तोहरा", "हमनी", "काहे", "होखे", "ई", "उ", "हौ", "आउर", "बाकिर", "हम", "का", "कहाँ", "कइसे", "हमार", "करं", "भइल", "रहल", "हाँ", "ना"], "latin": ["hai", "ko", "varanasi", "bhojpur", "madad", "nahi", "yah"]},
+        "bho": {"native": ["बा", "रउवा", "तोहरा", "हमनी", "काहे", "हमार", "भइल", "कइसे", "बाकिर", "हौ"], "latin": ["rauwa", "tohra", "hamni", "kahe", "hamar", "bhail"]},
         "kok": {"native": ["आसा", "ला", "गोवा", "कोंकणी", "साहय", "नाही", "हो", "आणि", "पूण", "हाव", "तू", "कितें", "खंय", "कसो", "कशी", "खुब्ब", "अमी", "म्हाजो", "म्हजी", "सांग", "कर", "जाले", "आशिल्लो", "आशिल्ली", "हें", "तें", "कित्याक", "तुमचें", "आमचें", "ना", "आसात", "दिय", "येता"], "latin": ["asa", "la", "goa", "konkani", "sahy", "nahi", "ho"]},
-        "ks": {"native": ["آ", "کے", "شرینگر", "کشمیر", "مدد", "نیست", "ہے", "تہ", "مگر", "بہ", "ژہ", "کیاہ", "کتی", "کیتھ", "کیٛازِ", "میون", "کر", "گوو", "اوس", "نہ"], "latin": ["aa", "ke", "srinagar", "kashmir", "madad", "nist", "hai"]},
+        "ks": {"native": ["آ", "کے", "شرینگر", "کشمیر", "مدد", "نیست", "ہے", "تہ", "مگر", "بہ", "ژہ", "کیاہ", "کتی", "کیتھ", "کیٛازِ", "میون", "کر", "گوو", "اوس", "نہ"], "latin": ["kashmir", "srinagar", "nist"]},
         "ur": {"native": ["ہے", "کو", "لاہور", "پاکستان", "مدد", "نہیں", "یہ", "اور", "لیکن", "میں", "تم", "آپ", "کیا", "کہاں", "کیسے", "کیوں", "میرا", "کرو", "ہوا", "تھا", "ہاں"], "latin": ["hai", "ko", "lahore", "pakistan", "madad", "nahi", "ye"]},
         "en": {"native": [], "latin": ["is", "the", "problem", "electricity", "help", "and", "but", "i", "you", "what", "where", "how", "why", "my", "do", "did", "was", "yes", "no", "are", "am", "he", "she", "it", "they", "we", "hello", "hi", "thanks", "thanks", "ok", "okay"]},
     }
@@ -228,9 +228,9 @@ class TokenLevelLangDetector:
             logger.debug(f"[DEVANAGARI-DETECT] MARATHI CONFIRMED: strict_score={marathi_score}")
             return "mr"
 
-        # Check marker frequencies for other Devanagari languages (Konkani, Bhojpuri, Maithili, Sanskrit, Hindi)
-        # ORDER MATTERS: Check most specific first
-        devanagari_langs = ["kok", "bho", "mai", "sa", "hi"]
+        # Check marker frequencies for other Devanagari languages (Hindi, Konkani, Bhojpuri, Maithili, Sanskrit)
+        # Check Hindi before regional variants when distinctive regional markers are absent
+        devanagari_langs = ["hi", "kok", "bho", "mai", "sa"]
         for lang in devanagari_langs:
             if lang not in markers:
                 continue
@@ -270,8 +270,8 @@ class TokenLevelLangDetector:
             logger.debug(f"[DEVANAGARI-DETECT] SANSKRIT INDICATORS FOUND")
             return "sa"
 
-        logger.debug(f"[DEVANAGARI-DETECT] NO CLEAR MATCH, scores={marker_scores if 'marker_scores' in locals() else {}}")
-        return None  # Let STT language payload or ensemble handle it
+        logger.debug(f"[DEVANAGARI-DETECT] NO CLEAR MATCH, defaulting Devanagari to hi")
+        return "hi"  # Devanagari fallback is Hindi (never Punjabi/Gurmukhi)
 
     def _count_script_chars(self, text: str, start: int, end: int) -> int:
         """Count how many characters from text fall into given Unicode range.

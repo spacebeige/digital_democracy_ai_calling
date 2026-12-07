@@ -1,13 +1,47 @@
 import React, { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { PhoneCall, Send } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Mic, PhoneCall, Play, Send, Square, Ticket } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type { ComplaintRecord, PaginatedResponse } from '../types/api';
 
+interface SessionTurnMsg {
+  id: number;
+  turn_number: number;
+  speaker_id: string;
+  original_transcript: string;
+  response_text: string | null;
+  detected_language: string | null;
+}
+
+interface GrievanceState {
+  intent: string;
+  department: string;
+  service: string;
+  location: { ward?: string | null; locality?: string | null; landmark?: string | null };
+  duration?: string | null;
+  urgency: string;
+  issue_summary?: string | null;
+  missing_information: string[];
+  conversation_status: string;
+  submission_status: string;
+  ticket_number?: string | null;
+}
+
 export function VoiceOperationsPage() {
+  const qc = useQueryClient();
   const [language, setLanguage] = useState('');
   const [urgency, setUrgency] = useState('');
   const [selected, setSelected] = useState<ComplaintRecord | null>(null);
+
+  // Interactive Voice Session state
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionStatus, setSessionStatus] = useState<string>('IDLE');
+  const [sessionLang, setSessionLang] = useState<string>('en');
+  const [resumeTicket, setResumeTicket] = useState('');
+  const [turnInput, setTurnInput] = useState('');
+  const [grievanceState, setGrievanceState] = useState<GrievanceState | null>(null);
+  const [sessionHistory, setSessionHistory] = useState<SessionTurnMsg[]>([]);
+  const [sessionErr, setSessionErr] = useState<string | null>(null);
 
   // SmartRouter & Post-Call Analysis tester
   const [transcriptInput, setTranscriptInput] = useState('');
@@ -15,6 +49,60 @@ export function VoiceOperationsPage() {
   const [routeResult, setRouteResult] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<string | null>(null);
   const [toolError, setToolError] = useState<string | null>(null);
+
+  const handleStartSession = async () => {
+    setSessionErr(null);
+    try {
+      const createRes = await apiClient.post('/api/v1/voice/sessions', {
+        language: 'en',
+        channel: 'web_voice',
+        resume_ticket_number: resumeTicket.trim() || null,
+      });
+      const sid = createRes.data.session_id as string;
+      const startRes = await apiClient.post(`/api/v1/voice/sessions/${sid}/start`);
+      setSessionId(sid);
+      setSessionStatus(startRes.data.status);
+      setSessionLang(startRes.data.language);
+      setGrievanceState(createRes.data.grievance);
+      setSessionHistory([]);
+    } catch (err) {
+      setSessionErr(err instanceof Error ? err.message : 'Failed to start session');
+    }
+  };
+
+  const handleSendTurn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionId || !turnInput.trim()) return;
+    setSessionErr(null);
+    setSessionStatus('PROCESSING');
+    try {
+      const res = await apiClient.post(`/api/v1/voice/sessions/${sessionId}/turn`, {
+        transcript: turnInput.trim(),
+      });
+      setTurnInput('');
+      setSessionStatus(res.data.session_status);
+      setSessionLang(res.data.detected_language);
+      setGrievanceState(res.data.grievance);
+      const hist = await apiClient.get(`/api/v1/voice/sessions/${sessionId}/history`);
+      setSessionHistory(hist.data.messages || []);
+      qc.invalidateQueries({ queryKey: ['ops-calls'] });
+      qc.invalidateQueries({ queryKey: ['ops-overview'] });
+    } catch (err) {
+      setSessionStatus('LISTENING');
+      setSessionErr(err instanceof Error ? err.message : 'Turn failed');
+    }
+  };
+
+  const handleEndSession = async () => {
+    if (!sessionId) return;
+    setSessionErr(null);
+    try {
+      const res = await apiClient.post(`/api/v1/voice/sessions/${sessionId}/end`, { interrupted: false });
+      setSessionStatus(res.data.status);
+    } catch (err) {
+      setSessionErr(err instanceof Error ? err.message : 'Failed to end session');
+    }
+  };
 
   const { data, isLoading, error } = useQuery<PaginatedResponse<ComplaintRecord>>({
     queryKey: ['ops-calls', language, urgency],
@@ -53,6 +141,124 @@ export function VoiceOperationsPage() {
 
   return (
     <div className="space-y-6">
+      {/* Live Session-Based Grievance Console */}
+      <div className="rounded border border-slate-800 bg-slate-900 p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-200">
+            <Mic className="w-4 h-4 text-sky-400" />
+            Session-Based Multilingual Voice &amp; Grievance Console
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <span className="rounded bg-slate-950 border border-slate-800 px-2.5 py-1 text-slate-300">
+              STATE: <strong className="text-sky-300">{sessionStatus}</strong>
+            </span>
+            <span className="rounded bg-slate-950 border border-slate-800 px-2.5 py-1 text-slate-300">
+              LANG: <strong className="text-emerald-300">{sessionLang}</strong>
+            </span>
+            {grievanceState?.ticket_number && (
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-950/60 border border-emerald-800 px-2.5 py-1 text-emerald-300">
+                <Ticket className="w-3.5 h-3.5" />
+                {grievanceState.ticket_number}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <input
+            type="text"
+            value={resumeTicket}
+            onChange={(e) => setResumeTicket(e.target.value)}
+            placeholder="Optional: Resume ticket (e.g. DD-WAT-2026-000001)"
+            className="w-72 rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100 font-mono"
+          />
+          <button
+            type="button"
+            onClick={handleStartSession}
+            className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 font-semibold text-white"
+          >
+            <Play className="w-3.5 h-3.5" />
+            Start Conversation
+          </button>
+          {sessionId && sessionStatus !== 'COMPLETED' && (
+            <button
+              type="button"
+              onClick={handleEndSession}
+              className="inline-flex items-center gap-1.5 rounded bg-red-700 hover:bg-red-600 px-3 py-1.5 font-semibold text-white"
+            >
+              <Square className="w-3.5 h-3.5" />
+              End Conversation
+            </button>
+          )}
+          {sessionId && (
+            <span className="text-[11px] font-mono text-slate-400">ID: {sessionId}</span>
+          )}
+        </div>
+
+        {sessionErr && (
+          <div className="rounded border border-red-900/60 bg-red-950/30 p-2 text-xs text-red-200">{sessionErr}</div>
+        )}
+
+        {sessionId && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="lg:col-span-2 space-y-3">
+              <div className="rounded bg-slate-950 border border-slate-800 p-3 max-h-60 overflow-y-auto space-y-2 text-xs">
+                {sessionHistory.length === 0 ? (
+                  <div className="text-slate-500">Session active. Speak or enter a citizen turn below.</div>
+                ) : (
+                  sessionHistory.map((m) => (
+                    <div key={m.id} className="space-y-1 border-b border-slate-800/60 pb-2 last:border-0">
+                      <div className="text-slate-200">
+                        <span className="font-mono text-sky-400">[{m.speaker_id} · {m.detected_language}]</span>{' '}
+                        {m.original_transcript}
+                      </div>
+                      {m.response_text && (
+                        <div className="text-emerald-300 pl-3">
+                          <span className="font-mono text-[10px] uppercase">AWAAZ:</span> {m.response_text}
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {sessionStatus !== 'COMPLETED' && (
+                <form onSubmit={handleSendTurn} className="flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={turnInput}
+                    onChange={(e) => setTurnInput(e.target.value)}
+                    placeholder="Citizen utterance (EN / HI / MR / Hinglish) or 'yes' to confirm, 'stop' to end..."
+                    className="flex-1 rounded border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded bg-sky-600 hover:bg-sky-500 px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Send Turn
+                  </button>
+                </form>
+              )}
+            </div>
+
+            <div className="rounded bg-slate-950 border border-slate-800 p-3 text-[11px] font-mono text-slate-300 space-y-1">
+              <div className="text-slate-400 uppercase font-semibold mb-1">Structured Grievance State</div>
+              <div>Intent: {grievanceState?.intent || '-'}</div>
+              <div>Department: {grievanceState?.department || '-'}</div>
+              <div>Ward: {grievanceState?.location?.ward || '-'}</div>
+              <div>Locality: {grievanceState?.location?.locality || '-'}</div>
+              <div>Duration: {grievanceState?.duration || '-'}</div>
+              <div>Urgency: {grievanceState?.urgency || '-'}</div>
+              <div>Conv Status: {grievanceState?.conversation_status || '-'}</div>
+              <div>Submission: {grievanceState?.submission_status || '-'}</div>
+              <div>Missing: {(grievanceState?.missing_information || []).join(', ') || 'none'}</div>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-slate-800 bg-slate-900 p-4">
         <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-200">

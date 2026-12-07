@@ -15,6 +15,7 @@ from app.routes.enhanced_grievance_routes_db import router as enhanced_db_router
 from app.routes.operations_routes import router as ops_router
 from app.routes.router_routes import router as router_router
 from app.routes.sms_routes import router as sms_router
+from app.routes.voice_session_routes import router as voice_session_router
 from app.security import Role, require_roles
 
 app = FastAPI(
@@ -114,6 +115,7 @@ app.include_router(
 )
 app.include_router(sms_router, prefix="/sms")
 app.include_router(ops_router)
+app.include_router(voice_session_router)
 
 QR_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/public/qr", StaticFiles(directory=str(QR_IMAGE_DIR)), name="qr_public")
