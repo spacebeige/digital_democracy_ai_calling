@@ -197,7 +197,8 @@ class SIPAudioSocketAdapter:
             if ext_channel_id:
                 await self.ari.add_channel_to_bridge(bridge_id, ext_channel_id)
 
-        db, db_sess = self.engine.open_session(
+        db, db_sess = await asyncio.to_thread(
+            self.engine.open_session,
             citizen_id=caller_num,
             language="en",
             channel=f"asterisk_{direction}",
@@ -207,17 +208,23 @@ class SIPAudioSocketAdapter:
             "bridge_id": bridge_id or "",
             "ext_channel_id": ext_channel_id or "",
             "call_uuid": call_uuid,
+            "audiosocket_uuid": call_uuid,
+            "caller_channel_id": channel_id,
+            "voice_session_id": session.session_id,
+            "database_session_id": db_sess.id,
             "direction": direction,
         }
         logger.info(
-            "[CALL] [SESSION] direction=%s channel=%s call_id=%s session_id=%s db_session_id=%s bridge=%s ext=%s",
+            "[CALL] [SESSION] direction=%s caller_channel_id=%s external_media_channel_id=%s "
+            "bridge_id=%s call_uuid=%s audiosocket_uuid=%s voice_session_id=%s database_session_id=%s",
             direction,
             channel_id,
+            ext_channel_id,
+            bridge_id,
+            call_uuid,
             call_uuid,
             session.session_id,
             db_sess.id,
-            bridge_id,
-            ext_channel_id,
         )
 
         greeting = (
@@ -314,12 +321,13 @@ class SIPAudioSocketAdapter:
                 samples = np.frombuffer(raw_audio_bytes, dtype=np.int16) if len(raw_audio_bytes) >= 2 else np.array([0], dtype=np.int16)
                 rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if len(samples) else 0.0
                 logger.info(
-                    "[AUDIO_RX] call_id=%s session_id=%s frames=%d bytes=%d rms=%.1f",
+                    "[AUDIO_RX] call_uuid=%s database_session_id=%s frame_type=0x10 frames=%d bytes=%d rms=%.1f vad_active=%s",
                     call_uuid,
-                    session.session_id,
+                    (self._db_sessions.get(session.session_id) or (None, None))[1],
                     cnt,
                     len(raw_audio_bytes),
                     rms,
+                    getattr(self._vads.get(session.session_id), "in_speech", False),
                 )
 
             pcm_16k = self._normalize_pcm_to_16k(session.session_id, raw_audio_bytes)

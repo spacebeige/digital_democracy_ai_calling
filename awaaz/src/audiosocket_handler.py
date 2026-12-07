@@ -52,19 +52,18 @@ class AudioSocketHandler:
             
             self.channel_id = self.session.session_id
 
-            # Send back UUID frame to acknowledge
-            await self._send_frame(0x00, frame_data)
-
-            # Listen for audio frames
+            # Do NOT send 0x00 on handshake: in Asterisk AudioSocket, 0x00 means HANGUP.
+            # Listen for incoming audio frames continuously.
             await self._audio_loop()
 
         except Exception as e:
             logger.error(f"AudioSocket error: {e}", exc_info=True)
         finally:
-            self.writer.close()
-            await self.writer.wait_closed()
-            if self.session:
-                await self.sessions.close(self.session.session_id)
+            try:
+                self.writer.close()
+                await self.writer.wait_closed()
+            except Exception:
+                pass
 
     async def _audio_loop(self):
         """Read audio frames continuously."""

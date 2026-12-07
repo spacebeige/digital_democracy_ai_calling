@@ -118,16 +118,23 @@ class TestAudioSocketProtocol:
             reader.feed_eof()
 
             class _DummyWriter:
-                def write(self, data): pass
+                def __init__(self):
+                    self.written = []
+                def write(self, data):
+                    self.written.append(data)
                 async def drain(self): pass
                 def close(self): pass
                 async def wait_closed(self): pass
 
-            handler = AudioSocketHandler(reader, _DummyWriter(), store, q)
+            writer = _DummyWriter()
+            handler = AudioSocketHandler(reader, writer, store, q)
             await handler.handle()
             sid, queued_pcm = await q.get()
             assert sid == sess.session_id
             assert queued_pcm == pcm_chunk
+            # Must NEVER echo 0x00 (Asterisk hangup) back on handshake
+            assert writer.written == []
+            assert sess.is_active is True
 
         asyncio.run(_run())
 
