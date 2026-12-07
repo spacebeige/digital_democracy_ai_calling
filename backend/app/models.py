@@ -132,6 +132,7 @@ class VoiceSession(Base):
     channel = Column(String(32), nullable=False, default="voice")
     summary = Column(Text, nullable=True)
     grievance_state_json = Column(Text, nullable=True)
+    session_context_json = Column(Text, nullable=True)
     previous_grievance_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -209,3 +210,96 @@ class SessionEvent(Base):
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     session = relationship("VoiceSession", back_populates="events")
+
+
+class SchemeSourceRegistry(Base):
+    __tablename__ = "scheme_source_registry"
+
+    id = Column(Integer, primary_key=True, index=True)
+    source_name = Column(String(128), nullable=False)
+    source_url = Column(String(512), unique=True, nullable=False)
+    source_type = Column(String(64), nullable=False, index=True)
+    government_level = Column(String(32), nullable=False, default="central")
+    state = Column(String(64), nullable=True, index=True)
+    enabled = Column(Boolean, default=True, nullable=False)
+    last_synced_at = Column(DateTime, nullable=True)
+    last_status = Column(String(32), nullable=False, default="PENDING")
+    last_error = Column(Text, nullable=True)
+    content_hash = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class SchemeRegistry(Base):
+    __tablename__ = "scheme_registry"
+
+    id = Column(Integer, primary_key=True, index=True)
+    scheme_id = Column(String(128), unique=True, index=True, nullable=False)
+    official_name = Column(String(256), nullable=False, index=True)
+    alternate_names = Column(Text, nullable=True)  # JSON list
+    description = Column(Text, nullable=False)
+    administering_ministry = Column(String(256), nullable=True)
+    department = Column(String(256), nullable=True, index=True)
+    government_level = Column(String(32), nullable=False, default="central", index=True)
+    state = Column(String(64), nullable=True, index=True)
+    district_scope = Column(String(128), nullable=True)
+    beneficiary_categories = Column(Text, nullable=True)  # JSON list
+    eligibility_criteria = Column(Text, nullable=False)  # JSON structured rules + summary
+    income_requirements = Column(String(256), nullable=True)
+    age_requirements = Column(String(128), nullable=True)
+    gender_requirements = Column(String(64), nullable=True)
+    education_requirements = Column(String(128), nullable=True)
+    occupation_requirements = Column(String(128), nullable=True)
+    benefits = Column(Text, nullable=False)
+    benefit_amount = Column(String(128), nullable=True)
+    application_procedure = Column(Text, nullable=False)
+    required_documents = Column(Text, nullable=False)  # JSON list
+    application_url = Column(String(512), nullable=False)
+    official_source_url = Column(String(512), nullable=False)
+    source_type = Column(String(64), nullable=False, default="myscheme")
+    effective_from = Column(DateTime, nullable=True)
+    effective_until = Column(DateTime, nullable=True)
+    last_verified_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    source_status = Column(String(32), nullable=False, default="ACTIVE", index=True)
+    version = Column(Integer, default=1, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    documents = relationship(
+        "SchemeDocument",
+        back_populates="scheme",
+        cascade="all, delete-orphan",
+    )
+
+
+class SchemeDocument(Base):
+    __tablename__ = "scheme_documents"
+
+    id = Column(Integer, primary_key=True, index=True)
+    scheme_id = Column(String(128), ForeignKey("scheme_registry.scheme_id", ondelete="CASCADE"), nullable=False, index=True)
+    chunk_index = Column(Integer, nullable=False, default=0)
+    chunk_text = Column(Text, nullable=False)
+    content_hash = Column(String(64), nullable=False, index=True)
+    embedding_json = Column(Text, nullable=True)  # JSON sparse/hashed semantic vector
+    source_url = Column(String(512), nullable=False)
+    version = Column(Integer, default=1, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    scheme = relationship("SchemeRegistry", back_populates="documents")
+
+
+class CitizenProfile(Base):
+    __tablename__ = "citizen_profiles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    citizen_id = Column(String(128), unique=True, index=True, nullable=False)
+    state = Column(String(64), nullable=True)
+    district = Column(String(128), nullable=True)
+    age = Column(Integer, nullable=True)
+    occupation = Column(String(128), nullable=True)
+    education = Column(String(128), nullable=True)
+    income_range = Column(String(128), nullable=True)
+    employment_status = Column(String(64), nullable=True)
+    is_farmer = Column(Boolean, nullable=True)
+    beneficiary_category = Column(String(64), nullable=True)
+    gender = Column(String(32), nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

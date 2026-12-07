@@ -14,6 +14,7 @@ from app.routes.enhanced_grievance_routes import router as enhanced_router
 from app.routes.enhanced_grievance_routes_db import router as enhanced_db_router
 from app.routes.operations_routes import router as ops_router
 from app.routes.router_routes import router as router_router
+from app.routes.scheme_routes import router as scheme_router
 from app.routes.sms_routes import router as sms_router
 from app.routes.voice_session_routes import router as voice_session_router
 from app.security import Role, require_roles
@@ -38,6 +39,15 @@ app.add_middleware(DatabaseSessionMiddleware)
 @app.on_event("startup")
 def startup() -> None:
     Base.metadata.create_all(bind=engine)
+    # Safe additive column migration for existing voice_sessions tables
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    if "voice_sessions" in inspector.get_table_names():
+        cols = {c["name"] for c in inspector.get_columns("voice_sessions")}
+        if "session_context_json" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE voice_sessions ADD COLUMN session_context_json TEXT"))
 
 
 @app.get("/")
@@ -116,6 +126,7 @@ app.include_router(
 app.include_router(sms_router, prefix="/sms")
 app.include_router(ops_router)
 app.include_router(voice_session_router)
+app.include_router(scheme_router)
 
 QR_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/public/qr", StaticFiles(directory=str(QR_IMAGE_DIR)), name="qr_public")

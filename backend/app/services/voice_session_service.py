@@ -1,4 +1,11 @@
-"""Session-based multilingual AI citizen grievance redressal engine."""
+"""Session-based multilingual AI citizen assistance & grievance redressal engine.
+
+Supports:
+- Dynamic multi-intent classification (15 intent classes)
+- Government Scheme Discovery & Eligibility Workflow (RAG over official sources)
+- Public Grievance Redressal Workflow (SmartRouter + DB Ticket Generation)
+- Independent dual-workflow state in VoiceSession.session_context_json
+"""
 
 from __future__ import annotations
 
@@ -19,12 +26,20 @@ from sqlalchemy.orm import Session
 
 from app.models import (
     AuditLog,
+    CitizenProfile,
     ConversationMessage,
     Department,
     Grievance,
     SessionEvent,
     VoiceSession,
 )
+from app.services.scheme_eligibility_service import (
+    CitizenProfileState,
+    check_scheme_eligibility,
+    extract_profile_from_text,
+    next_eligibility_question,
+)
+from app.services.scheme_rag_service import retrieve_schemes, seed_official_sources_and_schemes
 from app.services.smart_router import DEPT_MAPPING, SmartRouter, VoiceInput
 
 logger = logging.getLogger(__name__)
@@ -41,6 +56,24 @@ class SessionState(str, Enum):
     COMPLETED = "COMPLETED"
     INTERRUPTED = "INTERRUPTED"
     FAILED = "FAILED"
+
+
+class CitizenIntent(str, Enum):
+    SCHEME_DISCOVERY = "SCHEME_DISCOVERY"
+    SCHEME_ELIGIBILITY = "SCHEME_ELIGIBILITY"
+    SCHEME_BENEFITS = "SCHEME_BENEFITS"
+    SCHEME_DOCUMENTATION = "SCHEME_DOCUMENTATION"
+    SCHEME_APPLICATION_GUIDANCE = "SCHEME_APPLICATION_GUIDANCE"
+    SCHEME_APPLICATION_STATUS = "SCHEME_APPLICATION_STATUS"
+    SCHEME_REJECTION = "SCHEME_REJECTION"
+    SCHEME_PAYMENT_DELAY = "SCHEME_PAYMENT_DELAY"
+    GENERAL_GOVERNMENT_INFORMATION = "GENERAL_GOVERNMENT_INFORMATION"
+    PUBLIC_GRIEVANCE = "PUBLIC_GRIEVANCE"
+    SERVICE_REQUEST = "SERVICE_REQUEST"
+    DEPARTMENT_IDENTIFICATION = "DEPARTMENT_IDENTIFICATION"
+    EXISTING_TICKET_TRACKING = "EXISTING_TICKET_TRACKING"
+    HUMAN_AGENT_REQUEST = "HUMAN_AGENT_REQUEST"
+    GENERAL_CONVERSATION = "GENERAL_CONVERSATION"
 
 
 _CLOSED_STATES = {
@@ -72,11 +105,25 @@ class StructuredGrievance(BaseModel):
     ticket_number: Optional[str] = None
 
 
+class SessionContext(BaseModel):
+    session_id: str
+    active_intent: str = CitizenIntent.GENERAL_CONVERSATION.value
+    detected_intents: list[str] = Field(default_factory=list)
+    active_workflow: str = "general"  # scheme | grievance | mixed | general
+    citizen_profile: CitizenProfileState = Field(default_factory=CitizenProfileState)
+    scheme_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    scheme_eligibility_state: list[dict[str, Any]] = Field(default_factory=list)
+    pending_questions: list[str] = Field(default_factory=list)
+    completed_questions: list[str] = Field(default_factory=list)
+    ticket_references: list[str] = Field(default_factory=list)
+    workflow_history: list[str] = Field(default_factory=list)
+
+
 _CATEGORY_RULES: list[tuple[str, str, str, list[str]]] = [
     ("water_supply_complaint", "DEPT_WATER_001", "municipal_water", ["water", "pipe", "pipeline", "pani", "paani", "पानी", "पाणी", "नल", "जल"]),
     ("electricity_complaint", "DEPT_ELECTRICITY_001", "electricity_supply", ["electricity", "power", "bijli", "light", "streetlight", "बिजली", "वीज", "खंबा", "transformer"]),
     ("road_damage_complaint", "DEPT_ROADS_001", "roads_and_potholes", ["road", "pothole", "sadak", "rasta", "सड़क", "रस्ता", "खड्डे", "गड्ढे"]),
-    ("garbage_collection_complaint", "DEPT_SANITATION_001", "solid_waste_sanitation", ["garbage", "trash", "waste", "kachra", "drain", "sewage", "कचरा", "गंदगी", "नाली", "साफ"]),
+    ("garbage_collection_complaint", "DEPT_SANITATION_001", "solid_waste_sanitation", ["garbage", "trash", "waste", "kachra", "drain", "drainage", "sewage", "कचरा", "गंदगी", "नाली", "साफ"]),
     ("healthcare_complaint", "DEPT_HEALTH_001", "public_health", ["hospital", "clinic", "doctor", "medicine", "अस्पताल", "दवा"]),
 ]
 
@@ -123,9 +170,69 @@ _CONFIRM_PHRASES = (
     "नोंदवा",
 )
 
+_SCHEME_KWS = (
+    "scheme", "yojana", "subsidy", "scholarship", "pension", "grant", "benefit", "assistance",
+    "eligible", "eligibility", "qualify", "apply", "documents", "housing", "build a house",
+    "irrigation", "loan", "योजना", "शिष्यवृत्ती", "पेन्शन", "अनुदान", "सब्सिडी", "मदत", "मदद", "पात्र",
+)
+
+_GRIEVANCE_KWS = (
+    "no water", "water supply", "interrupted", "broken", "leak", "pothole", "garbage", "drain", "drainage",
+    "sewage", "electricity", "power cut", "outage", "streetlight", "complaint", "grievance",
+    "नहीं आ", "नहीं है", "टूट", "कचरा", "गंदगी", "उचलला जात नाही", "पाणी येत नाही", "नाही", "खड्डे",
+)
+
+
+def classify_intents(transcript: str, ctx: SessionContext, grievance_state: StructuredGrievance) -> list[str]:
+    """Context-aware multi-intent classifier supporting simultaneous scheme + grievance queries."""
+    low = (transcript or "").lower()
+    words = set(re.findall(r"[\w\u0900-\u097F]+", low))
+    intents: list[str] = []
+
+    if re.search(r"DD-[A-Z]{3}-\d{4}-\d+", transcript):
+        intents.append(CitizenIntent.EXISTING_TICKET_TRACKING.value)
+
+    if any(w in low for w in ("human operator", "human agent", "talk to someone", "officer")):
+        intents.append(CitizenIntent.HUMAN_AGENT_REQUEST.value)
+
+    # Scheme-related intents
+    if any(w in low for w in ("haven't received the money", "not received", "payment delay", "money not credited", "पैसे आले नाहीत", "पैसा नहीं मिला")):
+        intents.append(CitizenIntent.SCHEME_PAYMENT_DELAY.value)
+    elif any(w in low for w in ("rejected", "application status", "status of my application", "अर्ज नाकारला")):
+        intents.append(CitizenIntent.SCHEME_REJECTION.value if "reject" in low or "नाकार" in low else CitizenIntent.SCHEME_APPLICATION_STATUS.value)
+
+    has_scheme_kw = any((k in words) if len(k) <= 4 else (k in low) for k in _SCHEME_KWS)
+    if has_scheme_kw:
+        if any(w in low for w in ("document", "papers", "कागदपत्रे", "दस्तावेज")):
+            intents.append(CitizenIntent.SCHEME_DOCUMENTATION.value)
+        elif any(w in low for w in ("how to apply", "application process", "apply", "अर्ज कसा")):
+            intents.append(CitizenIntent.SCHEME_APPLICATION_GUIDANCE.value)
+        elif any(w in low for w in ("qualify", "eligible", "eligibility", "पात्र", "मिळू शकते का", "मिल सकती")):
+            intents.append(CitizenIntent.SCHEME_ELIGIBILITY.value)
+        else:
+            intents.append(CitizenIntent.SCHEME_DISCOVERY.value)
+
+    # Grievance-related intents
+    has_grievance_kw = any(k in low for k in _GRIEVANCE_KWS)
+    # Also continue grievance if we are already collecting grievance info and no new scheme kw
+    if has_grievance_kw or (
+        ctx.active_workflow in {"grievance", "mixed"}
+        and grievance_state.conversation_status in {"collecting_information", "awaiting_confirmation"}
+        and not has_scheme_kw
+    ):
+        intents.append(CitizenIntent.PUBLIC_GRIEVANCE.value)
+
+    # Continue scheme workflow on short follow-up answers (e.g., age/income/state)
+    if not intents and ctx.active_workflow == "scheme" and ctx.scheme_candidates:
+        intents.append(CitizenIntent.SCHEME_ELIGIBILITY.value)
+
+    if not intents:
+        intents.append(CitizenIntent.GENERAL_CONVERSATION.value)
+
+    return list(dict.fromkeys(intents))
+
 
 def seed_departments(db: Session) -> None:
-    """Ensure standard departments from Layer 3 DEPT_MAPPING exist in DB."""
     existing = {d.department_code for d in db.query(Department).all()}
     added = False
     for code, info in DEPT_MAPPING.items():
@@ -157,12 +264,10 @@ def _log_event(db: Session, session_id: str, event_type: str, data: Optional[dic
 
 
 def detect_consistent_language(text: str, current_lang: str, hinted_lang: Optional[str] = None) -> str:
-    """Detect EN/HI/MR/Hinglish consistently; never confuse Devanagari Hindi with Punjabi."""
     raw = (text or "").strip()
     if not raw:
         return current_lang or "en"
 
-    # Explicit language switch requests
     low = raw.lower()
     if "speak in english" in low or "english please" in low:
         return "en"
@@ -171,25 +276,24 @@ def detect_consistent_language(text: str, current_lang: str, hinted_lang: Option
     if "मराठीत" in raw or "marathi madhe" in low:
         return "mr"
 
-    has_gurmukhi = any(0x0A00 <= ord(c) <= 0x0A7F for c in raw)
-    if has_gurmukhi:
+    if any(0x0A00 <= ord(c) <= 0x0A7F for c in raw):
         return "pa"
 
-    has_devanagari = any(0x0900 <= ord(c) <= 0x097F for c in raw)
-    if has_devanagari:
-        mr_markers = ("आहे", "नाही", "माझ", "आमच", "तुमच", "झालं", "पाणी", "मला", "बोलणं", "करायचं", "येत", "दिवसांपासून", "होय")
+    if any(0x0900 <= ord(c) <= 0x097F for c in raw):
+        mr_markers = (
+            "आहे", "आहेत", "नाही", "माझ", "आमच", "तुमच", "झालं", "पाणी", "मला", "बोलणं",
+            "करायचं", "येत", "दिवसांपासून", "होय", "मुलीच्या", "शिक्षणासाठी", "मिळते का", "आईला", "मिळू शकते का",
+        )
         if any(m in raw for m in mr_markers):
             return "mr"
         return "hi"
 
-    # Latin script: check Hinglish vs English
-    hinglish_markers = {"hai", "nahi", "paani", "pani", "bijli", "kachra", "mere", "ghar", "haan", "din", "se", "samasya", "mohalle"}
+    hinglish_markers = {"hai", "nahi", "paani", "pani", "bijli", "kachra", "mere", "ghar", "haan", "din", "se", "samasya", "mohalle", "chahiye", "milega", "kya", "mujhe"}
     tokens = set(re.findall(r"[a-z]+", low))
     if len(tokens & hinglish_markers) >= 2:
         return "hinglish"
 
     if hinted_lang and hinted_lang in {"en", "hi", "mr", "hinglish"}:
-        # Preserve session language on short confirmation tokens like "yes" / "ward 12"
         if len(tokens) <= 2 and current_lang in {"hi", "mr", "hinglish"}:
             return current_lang
         return hinted_lang
@@ -197,11 +301,8 @@ def detect_consistent_language(text: str, current_lang: str, hinted_lang: Option
     return current_lang or "en"
 
 
-def _extract_entities_heuristic(transcript: str, state: StructuredGrievance) -> StructuredGrievance:
-    """Progressive deterministic extraction from transcript without overwriting existing fields."""
+def _extract_grievance_entities(transcript: str, state: StructuredGrievance) -> StructuredGrievance:
     low = transcript.lower()
-
-    # Category / department (match whole words/tokens to avoid substring collisions like 'जल' in 'बिजली')
     if state.intent == "general_grievance":
         words = set(re.findall(r"[\w\u0900-\u097F]+", low))
         for intent, dept, svc, kws in _CATEGORY_RULES:
@@ -211,34 +312,28 @@ def _extract_entities_heuristic(transcript: str, state: StructuredGrievance) -> 
                 state.service = svc
                 break
 
-    # Ward extraction
     ward_match = re.search(r"(?:ward|वार्ड|प्रभाग)\s*(?:no\.?|number|क्रमांक)?\s*(\d+[a-zA-Z]?)", transcript, re.IGNORECASE)
     if ward_match:
         state.location.ward = f"Ward {ward_match.group(1)}"
 
-    # Locality / area extraction
     loc_match = re.search(r"(?:in|at|near|locality|sector|area|nagar|colony)\s+([A-Za-z0-9\s\-]{3,35})", transcript, re.IGNORECASE)
     if loc_match and not state.location.locality:
         cand = loc_match.group(1).strip(" .,")
         if not cand.lower().startswith("ward"):
             state.location.locality = cand
 
-    # Duration extraction
     dur_match = re.search(r"(\d+\s*(?:days?|hours?|weeks?|months?|दिन|दिवस|घंटे|तास))", transcript, re.IGNORECASE)
     if dur_match:
         state.duration = dur_match.group(1).strip()
 
-    # Affected area
     if any(w in low for w in ("entire locality", "whole locality", "whole area", "entire area", "पूरी कॉलोनी", "संपूर्ण परिसर")):
         state.affected_area = "entire_locality"
 
-    # Urgency
     if any(w in low for w in ("fire", "flood", "electrocution", "ambulance", "emergency", "आग", "बाढ़")):
         state.urgency = "CRITICAL"
     elif any(w in low for w in ("3 days", "three days", "week", "no water", "no power", "hospital")):
         state.urgency = "HIGH"
 
-    # Issue summary: keep substantive complaint text (ignore pure yes/no/stop)
     tokens = re.findall(r"[\w\u0900-\u097F]+", low)
     if len(tokens) >= 4 and not any(p == low.strip(" .!?") for p in _CONFIRM_PHRASES):
         if not state.issue_summary:
@@ -271,94 +366,95 @@ def _localized_reply(lang: str, key: str, **kwargs: Any) -> str:
         "en": {
             "ask_issue": "Please describe the civic issue or grievance you would like to report.",
             "ask_location": "I understand. Which ward or locality is this issue in?",
-            "confirm_summary": (
-                "Thank you. Your {service} complaint for {loc}{dur} is ready for registration. "
-                "Shall I register this complaint?"
-            ),
-            "registered": (
-                "Your complaint has been registered. Your ticket number is {ticket}. "
-                "It has been routed to the {dept}."
-            ),
-            "already_registered": (
-                "Your complaint is already registered under ticket {ticket} with the {dept}. "
-                "How else can I assist you?"
-            ),
+            "confirm_summary": "Thank you. Your {service} complaint for {loc}{dur} is ready for registration. Shall I register this complaint?",
+            "registered": "Your complaint has been registered. Your ticket number is {ticket}. It has been routed to the {dept}.",
             "confirm_end": "Your grievance has not been registered yet. Would you like to end the session anyway?",
             "ended": "Thank you for contacting Digital Democracy AI. Your session has been saved. Goodbye.",
             "followup": "Your ticket {ticket} is active with {dept} (status: {status}). Do you have any other questions?",
+            "no_verified_scheme": "I could not find an active verified government scheme matching that query in our official registry. Please check myscheme.gov.in for the latest listings.",
+            "payment_delay": "This sounds like a delayed benefit or application status issue. Please share the scheme name if not mentioned. You can check status on the official portal, or say 'register complaint' if you want me to lodge a grievance.",
         },
         "hi": {
             "ask_issue": "कृपया अपनी समस्या या शिकायत विस्तार से बताएं।",
             "ask_location": "मैं समझ गया। कृपया बताएं यह समस्या किस वार्ड या इलाके में है?",
-            "confirm_summary": (
-                "धन्यवाद। {loc}{dur} से संबंधित आपकी {service} शिकायत दर्ज करने के लिए तैयार है। "
-                "क्या मैं इसे दर्ज कर दूँ?"
-            ),
-            "registered": (
-                "आपकी शिकायत सफलतापूर्वक दर्ज कर ली गई है। आपका टिकट नंबर {ticket} है। "
-                "इसे {dept} को भेज दिया गया है।"
-            ),
-            "already_registered": (
-                "आपकी शिकायत पहले से टिकट नंबर {ticket} के तहत {dept} में दर्ज है। "
-                "क्या आपको कोई और जानकारी चाहिए?"
-            ),
+            "confirm_summary": "धन्यवाद। {loc}{dur} से संबंधित आपकी {service} शिकायत दर्ज करने के लिए तैयार है। क्या मैं इसे दर्ज कर दूँ?",
+            "registered": "आपकी शिकायत सफलतापूर्वक दर्ज कर ली गई है। आपका टिकट नंबर {ticket} है। इसे {dept} को भेज दिया गया है।",
             "confirm_end": "आपकी शिकायत अभी दर्ज नहीं हुई है। क्या आप वाकई बातचीत बंद करना चाहते हैं?",
             "ended": "डिजिटल डेमोक्रेसी एआई से संपर्क करने के लिए धन्यवाद। आपका सत्र सुरक्षित कर लिया गया है। नमस्ते।",
             "followup": "आपका टिकट {ticket} ({dept}) सक्रिय है। क्या आप कुछ और पूछना चाहते हैं?",
+            "no_verified_scheme": "आधिकारिक रजिस्ट्री में इस विषय से जुड़ी कोई सत्यापित सक्रिय योजना नहीं मिली। कृपया नवीनतम जानकारी के लिए myscheme.gov.in देखें।",
+            "payment_delay": "यह भुगतान देरी या आवेदन स्थिति की समस्या लगती है। कृपया योजना का नाम बताएं। आप आधिकारिक पोर्टल पर स्थिति देख सकते हैं या शिकायत दर्ज करने के लिए कह सकते हैं।",
         },
         "mr": {
             "ask_issue": "कृपया तुमची तक्रार सविस्तर सांगा.",
             "ask_location": "समजले. ही समस्या कोणत्या वॉर्ड किंवा परिसरात आहे?",
-            "confirm_summary": (
-                "धन्यवाद. {loc}{dur} मधील तुमची {service} तक्रार नोंदणीसाठी तयार आहे. "
-                "मी ही तक्रार नोंदवू का?"
-            ),
-            "registered": (
-                "तुमची तक्रार यशस्वीरित्या नोंदवली गेली आहे. तुमचा तिकीट क्रमांक {ticket} आहे. "
-                "ही तक्रार {dept} कडे पाठवली आहे."
-            ),
-            "already_registered": (
-                "तुमची तक्रार आधीच {ticket} क्रमांकाखाली {dept} कडे नोंदवली आहे. "
-                "तुम्हाला आणखी काही मदत हवी आहे का?"
-            ),
+            "confirm_summary": "धन्यवाद. {loc}{dur} मधील तुमची {service} तक्रार नोंदणीसाठी तयार आहे. मी ही तक्रार नोंदवू का?",
+            "registered": "तुमची तक्रार यशस्वीरित्या नोंदवली गेली आहे. तुमचा तिकीट क्रमांक {ticket} आहे. ही तक्रार {dept} कडे पाठवली आहे.",
             "confirm_end": "तुमची तक्रार अद्याप नोंदवली गेली नाही. तुम्हाला संभाषण बंद करायचे आहे का?",
             "ended": "डिजिटल डेमोक्रसी एआयशी संपर्क साधल्याबद्दल धन्यवाद. तुमचे सत्र जतन केले आहे.",
             "followup": "तुमचा तिकीट क्रमांक {ticket} ({dept}) सक्रिय आहे. आणखी काही प्रश्न आहेत का?",
+            "no_verified_scheme": "अधिकृत नोंदणीत या प्रश्नाशी जुळणारी सक्रिय योजना सापडली नाही. कृपया अद्ययावत माहितीसाठी myscheme.gov.in पहा.",
+            "payment_delay": "ही लाभाची रक्कम उशिरा मिळण्याची किंवा अर्जाच्या स्थितीची समस्या दिसते. कृपया योजनेचे नाव सांगा; तक्रार नोंदवायची असल्यास मला सांगा.",
         },
         "hinglish": {
             "ask_issue": "Kripya apni samasya ya complaint detail mein batayein.",
             "ask_location": "Samajh gaya. Yeh samasya kis ward ya locality mein hai?",
-            "confirm_summary": (
-                "Dhanyavaad. {loc}{dur} ki aapki {service} complaint register karne ke liye ready hai. "
-                "Kya main ise register kar doon?"
-            ),
-            "registered": (
-                "Aapki complaint register ho gayi hai. Aapka ticket number {ticket} hai. "
-                "Ise {dept} ko route kar diya gaya hai."
-            ),
-            "already_registered": (
-                "Aapki complaint pehle se ticket {ticket} ke saath {dept} mein registered hai. "
-                "Aur koi madad chahiye?"
-            ),
+            "confirm_summary": "Dhanyavaad. {loc}{dur} ki aapki {service} complaint register karne ke liye ready hai. Kya main ise register kar doon?",
+            "registered": "Aapki complaint register ho gayi hai. Aapka ticket number {ticket} hai. Ise {dept} ko route kar diya gaya hai.",
             "confirm_end": "Aapki complaint abhi register nahi hui hai. Kya aap session band karna chahte hain?",
             "ended": "Digital Democracy AI se sampark karne ke liye dhanyavaad. Session save ho gaya hai.",
             "followup": "Aapka ticket {ticket} ({dept}) active hai. Kya aap kuch aur poochna chahte hain?",
+            "no_verified_scheme": "Official registry mein is query ke liye koi verified active scheme nahi mili. Kripya myscheme.gov.in check karein.",
+            "payment_delay": "Yeh payment delay ya application status ki samasya lagti hai. Kripya scheme ka naam batayein, ya complaint register karne ke liye bolein.",
         },
     }
     lang_map = templates.get(lang, templates["en"])
-    tpl = lang_map.get(key, templates["en"][key])
-    return tpl.format(**kwargs)
+    return lang_map.get(key, templates["en"][key]).format(**kwargs)
 
 
-def _try_groq_conversational_reply(
+def _format_scheme_response(
+    *,
+    lang: str,
+    schemes: list[dict[str, Any]],
+    assessments: list[dict[str, Any]],
+    follow_up_q: Optional[str],
+    intents: list[str],
+) -> str:
+    if not schemes:
+        return _localized_reply(lang, "no_verified_scheme")
+
+    top = schemes[0]
+    assess = assessments[0] if assessments else {}
+    name = top["official_name"]
+    benefits = top.get("benefit_amount") or top.get("benefits")
+    portal = top.get("application_url") or top.get("official_source_url")
+    docs = ", ".join((top.get("required_documents") or [])[:4])
+    status = assess.get("status", "More information required")
+
+    if CitizenIntent.SCHEME_DOCUMENTATION.value in intents:
+        base = f"{name}: Required documents include {docs}. Apply via {portal} (Source: {top['official_source_url']})."
+    elif CitizenIntent.SCHEME_APPLICATION_GUIDANCE.value in intents:
+        base = f"{name}: {top['application_procedure']} Official portal: {portal}."
+    else:
+        base = (
+            f"Relevant scheme: {name} ({top['government_level'].title()}, {top['department']}). "
+            f"Benefits: {benefits}. Status: {status}. Official portal: {portal}."
+        )
+
+    if follow_up_q:
+        return f"{base} {follow_up_q}"
+    return base
+
+
+def _try_groq_grounded_reply(
     *,
     transcript: str,
     history: list[ConversationMessage],
-    state: StructuredGrievance,
+    ctx: SessionContext,
+    grievance_state: StructuredGrievance,
     lang: str,
-    next_instruction: str,
+    grounded_instruction: str,
 ) -> Optional[str]:
-    """Use Groq openai/gpt-oss-20b to phrase a natural, context-aware spoken reply without inventing tickets."""
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key or os.getenv("USE_MOCK_NLP", "false").lower() == "true":
         return None
@@ -371,15 +467,31 @@ def _try_groq_conversational_reply(
             for m in history[-6:]
         )
         lang_label = {"en": "English", "hi": "Hindi (Devanagari)", "mr": "Marathi (Devanagari)", "hinglish": "Hinglish"}.get(lang, "English")
+        scheme_facts = [
+            {
+                "official_name": s["official_name"],
+                "department": s["department"],
+                "benefits": s.get("benefit_amount") or s.get("benefits"),
+                "required_documents": s.get("required_documents"),
+                "application_url": s.get("application_url"),
+                "official_source_url": s.get("official_source_url"),
+                "last_verified_at": s.get("last_verified_at"),
+            }
+            for s in ctx.scheme_candidates[:2]
+        ]
         prompt = (
-            f"You are AWAAZ, a polite civic grievance voice assistant.\n"
-            f"Respond ONLY in {lang_label}. Keep it to 1-2 short spoken sentences.\n"
-            f"NEVER repeat greetings ('Hello, how can I help you?'). NEVER ask for information already in State.\n"
-            f"NEVER invent ticket numbers or department actions.\n\n"
-            f"Current State: {state.model_dump_json()}\n"
+            f"You are AWAAZ, a polite Government of India & Maharashtra citizen assistance voice agent.\n"
+            f"Respond ONLY in {lang_label}. Keep it concise (2-3 spoken sentences).\n"
+            f"STRICT RULES:\n"
+            f"- NEVER invent scheme names, amounts, documents, URLs, or ticket numbers.\n"
+            f"- Use ONLY the grounded facts below.\n"
+            f"- NEVER repeat generic greetings or re-ask answered questions.\n\n"
+            f"Active Intents: {ctx.detected_intents}\n"
+            f"Grounded Schemes: {json.dumps(scheme_facts, ensure_ascii=False)}\n"
+            f"Grievance State: {grievance_state.model_dump_json()}\n"
             f"History:\n{hist_text}\n"
-            f"Citizen just said: {transcript}\n"
-            f"Required action/message to convey accurately: {next_instruction}"
+            f"Citizen said: {transcript}\n"
+            f"Required response content to communicate accurately: {grounded_instruction}"
         )
         model = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
         kwargs: dict[str, Any] = {
@@ -388,17 +500,42 @@ def _try_groq_conversational_reply(
             "temperature": 0.2,
         }
         if "gpt-oss" in model.lower():
-            kwargs["max_completion_tokens"] = 350
+            kwargs["max_completion_tokens"] = 450
             kwargs["reasoning_effort"] = "low"
         else:
-            kwargs["max_tokens"] = 180
+            kwargs["max_tokens"] = 220
 
         resp = client.chat.completions.create(**kwargs)
         out = (resp.choices[0].message.content or "").strip()
         return out or None
     except Exception as exc:
-        logger.warning("Groq conversational phrasing fallback (%s): %s", type(exc).__name__, exc)
+        logger.warning("Groq grounded phrasing fallback (%s): %s", type(exc).__name__, exc)
         return None
+
+
+def _upsert_citizen_profile(db: Session, citizen_id: Optional[str], p: CitizenProfileState) -> None:
+    if not citizen_id:
+        return
+    row = db.query(CitizenProfile).filter(CitizenProfile.citizen_id == citizen_id).first()
+    if not row:
+        row = CitizenProfile(citizen_id=citizen_id)
+        db.add(row)
+    if p.state:
+        row.state = p.state
+    if p.district:
+        row.district = p.district
+    if p.age is not None:
+        row.age = p.age
+    if p.occupation:
+        row.occupation = p.occupation
+    if p.education:
+        row.education = p.education
+    if p.income_range:
+        row.income_range = p.income_range
+    if p.is_farmer is not None:
+        row.is_farmer = p.is_farmer
+    if p.gender:
+        row.gender = p.gender
 
 
 def create_session(
@@ -410,8 +547,10 @@ def create_session(
     resume_ticket_number: Optional[str] = None,
 ) -> VoiceSession:
     seed_departments(db)
+    seed_official_sources_and_schemes(db)
     session_id = str(uuid4())
-    state = StructuredGrievance(session_id=session_id)
+    g_state = StructuredGrievance(session_id=session_id)
+    ctx = SessionContext(session_id=session_id)
     prev_grievance_id: Optional[int] = None
     summary: Optional[str] = None
 
@@ -420,17 +559,19 @@ def create_session(
         if not prev:
             raise HTTPException(status_code=404, detail=f"Previous grievance ticket {resume_ticket_number} not found")
         prev_grievance_id = prev.id
-        state.intent = prev.category
-        state.department = prev.department_id or "DEPT_GENERAL_001"
-        state.location.ward = prev.ward
-        state.location.locality = prev.location
-        state.duration = prev.duration
-        state.urgency = prev.urgency
-        state.issue_summary = prev.description
-        state.missing_information = []
-        state.conversation_status = "completed"
-        state.submission_status = "submitted"
-        state.ticket_number = prev.ticket_number
+        g_state.intent = prev.category
+        g_state.department = prev.department_id or "DEPT_GENERAL_001"
+        g_state.location.ward = prev.ward
+        g_state.location.locality = prev.location
+        g_state.duration = prev.duration
+        g_state.urgency = prev.urgency
+        g_state.issue_summary = prev.description
+        g_state.missing_information = []
+        g_state.conversation_status = "completed"
+        g_state.submission_status = "submitted"
+        g_state.ticket_number = prev.ticket_number
+        ctx.ticket_references.append(prev.ticket_number)
+        ctx.active_workflow = "grievance"
         summary = f"Resumed context from ticket {prev.ticket_number}: {prev.description}"
 
     sess = VoiceSession(
@@ -440,7 +581,8 @@ def create_session(
         language=language,
         channel=channel,
         summary=summary,
-        grievance_state_json=state.model_dump_json(),
+        grievance_state_json=g_state.model_dump_json(),
+        session_context_json=ctx.model_dump_json(),
         previous_grievance_id=prev_grievance_id,
     )
     db.add(sess)
@@ -457,10 +599,9 @@ def start_session(db: Session, session_id: str) -> VoiceSession:
     if sess.status in _CLOSED_STATES:
         raise HTTPException(status_code=409, detail=f"Cannot start closed session ({sess.status})")
 
-    now = datetime.utcnow()
     sess.status = SessionState.LISTENING.value
     if not sess.started_at:
-        sess.started_at = now
+        sess.started_at = datetime.utcnow()
     _log_event(db, session_id, "SESSION_STARTED", {"status": sess.status})
     db.commit()
     db.refresh(sess)
@@ -486,7 +627,6 @@ def process_turn(
     clean_text = (transcript or "").strip()
     if not clean_text:
         raise HTTPException(status_code=400, detail="Transcript cannot be empty")
-
     if not sess.started_at:
         sess.started_at = datetime.utcnow()
 
@@ -494,7 +634,9 @@ def process_turn(
     lang = detect_consistent_language(clean_text, sess.language, detected_language)
     sess.language = lang
 
-    state = StructuredGrievance(**json.loads(sess.grievance_state_json or json.dumps({"session_id": session_id})))
+    g_state = StructuredGrievance(**json.loads(sess.grievance_state_json or json.dumps({"session_id": session_id})))
+    ctx = SessionContext(**json.loads(sess.session_context_json or json.dumps({"session_id": session_id})))
+
     history = db.query(ConversationMessage).filter(ConversationMessage.session_id == session_id).order_by(ConversationMessage.turn_number.asc()).all()
     next_turn = (history[-1].turn_number + 1) if history else 1
 
@@ -502,74 +644,67 @@ def process_turn(
     is_stop = any(p == low or p in low for p in _STOP_PHRASES)
     is_confirm = any(p == low or p in re.findall(r"[\w\u0900-\u097F]+", low) for p in _CONFIRM_PHRASES)
 
-    ticket_created: Optional[Grievance] = None
+    # Extract profile attributes progressively
+    ctx.citizen_profile = extract_profile_from_text(clean_text, ctx.citizen_profile)
+    _upsert_citizen_profile(db, sess.citizen_id, ctx.citizen_profile)
 
-    # Handle STOP / END intent
+    intents = classify_intents(clean_text, ctx, g_state)
+    ctx.detected_intents = intents
+    ctx.active_intent = intents[0]
+
+    has_scheme_intent = any(i.startswith("SCHEME_") for i in intents)
+    has_grievance_intent = any(i in {CitizenIntent.PUBLIC_GRIEVANCE.value, CitizenIntent.SERVICE_REQUEST.value} for i in intents)
+    has_payment_or_reject = any(i in {CitizenIntent.SCHEME_PAYMENT_DELAY.value, CitizenIntent.SCHEME_REJECTION.value} for i in intents)
+
     if is_stop:
-        if state.submission_status != "submitted" and state.issue_summary and state.conversation_status != "confirming_end":
-            state.conversation_status = "confirming_end"
+        if g_state.submission_status != "submitted" and g_state.issue_summary and g_state.conversation_status != "confirming_end":
+            g_state.conversation_status = "confirming_end"
             reply = _localized_reply(lang, "confirm_end")
             sess.status = SessionState.WAITING_FOR_INPUT.value
         else:
-            state.conversation_status = "ended"
+            g_state.conversation_status = "ended"
             reply = _localized_reply(lang, "ended")
             sess.status = SessionState.COMPLETED.value
             sess.ended_at = datetime.utcnow()
-    # Handle confirmation when awaiting_end
-    elif state.conversation_status == "confirming_end" and is_confirm:
-        state.conversation_status = "ended"
+    elif g_state.conversation_status == "confirming_end" and is_confirm:
+        g_state.conversation_status = "ended"
         reply = _localized_reply(lang, "ended")
         sess.status = SessionState.COMPLETED.value
         sess.ended_at = datetime.utcnow()
-    # Handle already-submitted grievance follow-up
-    elif state.submission_status == "submitted" and state.ticket_number:
-        dept_name = DEPT_MAPPING.get(state.department, {}).get("name", state.department)
-        base_msg = _localized_reply(lang, "followup", ticket=state.ticket_number, dept=dept_name, status="SUBMITTED")
-        reply = (
-            _try_groq_conversational_reply(
-                transcript=clean_text, history=history, state=state, lang=lang, next_instruction=base_msg
-            )
-            if use_llm_phrasing
-            else None
-        ) or base_msg
-        sess.status = SessionState.LISTENING.value
-    # Handle confirmation to register grievance
-    elif state.conversation_status == "awaiting_confirmation" and is_confirm:
-        # Route via Layer 3 SmartRouter
+    elif g_state.conversation_status == "awaiting_confirmation" and is_confirm and not has_scheme_intent:
         router = SmartRouter(sarvam_api_key=os.getenv("SARVAM_API_KEY"), use_mock=True)
         routing_res = asyncio.run(
             router.process(
                 VoiceInput(
                     session_id=session_id,
-                    caller_metadata={"phone": sess.citizen_id or "voice-citizen", "location": state.location.locality or state.location.ward or ""},
-                    transcript=state.issue_summary or clean_text,
+                    caller_metadata={"phone": sess.citizen_id or "voice-citizen", "location": g_state.location.locality or g_state.location.ward or ""},
+                    transcript=g_state.issue_summary or clean_text,
                     language_code=lang,
                     stt_confidence=0.95,
                 )
             )
         )
-        dept_code = routing_res.routing_data.dept_id or state.department
+        dept_code = routing_res.routing_data.dept_id or g_state.department
         if dept_code not in DEPT_MAPPING:
-            dept_code = state.department
-        state.department = dept_code
+            dept_code = g_state.department
+        g_state.department = dept_code
         dept_name = DEPT_MAPPING.get(dept_code, {}).get("name", dept_code)
 
-        # Idempotent DB ticket creation: never duplicate for same session
-        existing_grievance = db.query(Grievance).filter(Grievance.session_id == session_id).first()
-        if existing_grievance:
-            ticket_created = existing_grievance
+        existing_g = db.query(Grievance).filter(Grievance.session_id == session_id).first()
+        if existing_g:
+            ticket_row = existing_g
         else:
             ticket_num = _generate_unique_ticket_number(db, dept_code)
-            ticket_created = Grievance(
+            ticket_row = Grievance(
                 ticket_number=ticket_num,
                 citizen_id=sess.citizen_id,
                 session_id=session_id,
-                category=state.intent,
-                description=state.issue_summary or clean_text,
-                location=state.location.locality,
-                ward=state.location.ward,
-                duration=state.duration,
-                urgency=state.urgency,
+                category=g_state.intent,
+                description=g_state.issue_summary or clean_text,
+                location=g_state.location.locality,
+                ward=g_state.location.ward,
+                duration=g_state.duration,
+                urgency=g_state.urgency,
                 department_id=dept_code,
                 routing_status="ROUTED",
                 routing_confidence=routing_res.confidence,
@@ -577,7 +712,7 @@ def process_turn(
                 routed_at=datetime.utcnow(),
                 submission_status="SUBMITTED",
             )
-            db.add(ticket_created)
+            db.add(ticket_row)
             db.flush()
             db.add(
                 AuditLog(
@@ -590,34 +725,97 @@ def process_turn(
                 )
             )
 
-        state.ticket_number = ticket_created.ticket_number
-        state.submission_status = "submitted"
-        state.conversation_status = "registered"
-        reply = _localized_reply(lang, "registered", ticket=ticket_created.ticket_number, dept=dept_name)
+        g_state.ticket_number = ticket_row.ticket_number
+        g_state.submission_status = "submitted"
+        g_state.conversation_status = "registered"
+        if ticket_row.ticket_number not in ctx.ticket_references:
+            ctx.ticket_references.append(ticket_row.ticket_number)
+        reply = _localized_reply(lang, "registered", ticket=ticket_row.ticket_number, dept=dept_name)
         sess.status = SessionState.LISTENING.value
-        _log_event(db, session_id, "GRIEVANCE_REGISTERED", {"ticket_number": ticket_created.ticket_number, "department": dept_code})
+        _log_event(db, session_id, "GRIEVANCE_REGISTERED", {"ticket_number": ticket_row.ticket_number, "department": dept_code})
     else:
-        # Progressive entity extraction
-        state = _extract_entities_heuristic(clean_text, state)
-        if "issue_summary" in state.missing_information:
-            state.conversation_status = "collecting_information"
-            base_msg = _localized_reply(lang, "ask_issue")
-        elif "location" in state.missing_information:
-            state.conversation_status = "collecting_information"
-            base_msg = _localized_reply(lang, "ask_location")
-        else:
-            state.conversation_status = "awaiting_confirmation"
-            loc_str = state.location.ward or state.location.locality or "your area"
-            dur_str = f" ({state.duration})" if state.duration else ""
-            base_msg = _localized_reply(lang, "confirm_summary", service=state.service.replace("_", " "), loc=loc_str, dur=dur_str)
+        reply_parts: list[str] = []
 
+        # 1. Scheme Discovery / Eligibility / Payment-Delay Workflow
+        if has_scheme_intent or has_payment_or_reject:
+            ctx.active_workflow = "mixed" if has_grievance_intent else "scheme"
+            if "scheme" not in ctx.workflow_history:
+                ctx.workflow_history.append("scheme")
+
+            if has_payment_or_reject:
+                # Retrieve any matching scheme if named, and offer grievance workflow
+                retrieved = retrieve_schemes(db, query=clean_text, state=ctx.citizen_profile.state or "Maharashtra", limit=3)
+                if retrieved:
+                    ctx.scheme_candidates = retrieved
+                reply_parts.append(_localized_reply(lang, "payment_delay"))
+            else:
+                # Retrieve schemes if new discovery query or none cached yet
+                if CitizenIntent.SCHEME_DISCOVERY.value in intents or not ctx.scheme_candidates:
+                    retrieved = retrieve_schemes(db, query=clean_text, state=ctx.citizen_profile.state or "Maharashtra", limit=3)
+                    ctx.scheme_candidates = retrieved
+
+                assessments = [check_scheme_eligibility(s, ctx.citizen_profile) for s in ctx.scheme_candidates]
+                ctx.scheme_eligibility_state = assessments
+
+                follow_up_q: Optional[str] = None
+                if assessments and assessments[0].get("missing_attributes"):
+                    next_attr = assessments[0]["missing_attributes"][0]
+                    ctx.pending_questions = [next_attr]
+                    follow_up_q = next_eligibility_question(lang, next_attr, [s["official_name"] for s in ctx.scheme_candidates])
+                else:
+                    ctx.pending_questions = []
+
+                reply_parts.append(
+                    _format_scheme_response(
+                        lang=lang,
+                        schemes=ctx.scheme_candidates,
+                        assessments=assessments,
+                        follow_up_q=follow_up_q,
+                        intents=intents,
+                    )
+                )
+
+        # 2. Public Grievance Workflow (independent state)
+        if has_grievance_intent:
+            ctx.active_workflow = "mixed" if has_scheme_intent else "grievance"
+            if "grievance" not in ctx.workflow_history:
+                ctx.workflow_history.append("grievance")
+
+            g_state = _extract_grievance_entities(clean_text, g_state)
+            if "issue_summary" in g_state.missing_information:
+                g_state.conversation_status = "collecting_information"
+                reply_parts.append(_localized_reply(lang, "ask_issue"))
+            elif "location" in g_state.missing_information:
+                g_state.conversation_status = "collecting_information"
+                reply_parts.append(_localized_reply(lang, "ask_location"))
+            else:
+                g_state.conversation_status = "awaiting_confirmation"
+                loc_str = g_state.location.ward or g_state.location.locality or "your area"
+                dur_str = f" ({g_state.duration})" if g_state.duration else ""
+                reply_parts.append(_localized_reply(lang, "confirm_summary", service=g_state.service.replace("_", " "), loc=loc_str, dur=dur_str))
+
+        # 3. Follow-up on already submitted ticket
+        if not reply_parts and g_state.submission_status == "submitted" and g_state.ticket_number:
+            dept_name = DEPT_MAPPING.get(g_state.department, {}).get("name", g_state.department)
+            reply_parts.append(_localized_reply(lang, "followup", ticket=g_state.ticket_number, dept=dept_name, status="SUBMITTED"))
+
+        # 4. General conversation fallback
+        if not reply_parts:
+            reply_parts.append(_localized_reply(lang, "ask_issue"))
+
+        grounded_instruction = " ".join(reply_parts)
         reply = (
-            _try_groq_conversational_reply(
-                transcript=clean_text, history=history, state=state, lang=lang, next_instruction=base_msg
+            _try_groq_grounded_reply(
+                transcript=clean_text,
+                history=history,
+                ctx=ctx,
+                grievance_state=g_state,
+                lang=lang,
+                grounded_instruction=grounded_instruction,
             )
             if use_llm_phrasing
             else None
-        ) or base_msg
+        ) or grounded_instruction
         sess.status = SessionState.LISTENING.value
 
     msg = ConversationMessage(
@@ -633,9 +831,10 @@ def process_turn(
         processing_status="COMPLETED",
     )
     db.add(msg)
-    sess.grievance_state_json = state.model_dump_json()
-    sess.summary = state.issue_summary or sess.summary
-    _log_event(db, session_id, "TURN_PROCESSED", {"turn": next_turn, "language": lang, "status": state.conversation_status})
+    sess.grievance_state_json = g_state.model_dump_json()
+    sess.session_context_json = ctx.model_dump_json()
+    sess.summary = g_state.issue_summary or (ctx.scheme_candidates[0]["official_name"] if ctx.scheme_candidates else sess.summary)
+    _log_event(db, session_id, "TURN_PROCESSED", {"turn": next_turn, "language": lang, "intents": intents, "workflow": ctx.active_workflow})
     db.commit()
     db.refresh(sess)
 
@@ -645,10 +844,14 @@ def process_turn(
         "turn_number": next_turn,
         "speaker_id": speaker_id,
         "detected_language": lang,
+        "detected_intents": intents,
+        "active_workflow": ctx.active_workflow,
         "transcript": clean_text,
         "response_text": reply,
-        "grievance": state.model_dump(),
-        "ticket_number": state.ticket_number,
+        "scheme_candidates": ctx.scheme_candidates,
+        "scheme_eligibility": ctx.scheme_eligibility_state,
+        "grievance": g_state.model_dump(),
+        "ticket_number": g_state.ticket_number,
     }
 
 

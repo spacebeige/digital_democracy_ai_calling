@@ -160,6 +160,7 @@ def get_voice_session(
         "channel": sess.channel,
         "summary": sess.summary,
         "grievance": json.loads(sess.grievance_state_json or "{}"),
+        "session_context": json.loads(sess.session_context_json or "{}"),
         "started_at": sess.started_at.isoformat() if sess.started_at else None,
         "ended_at": sess.ended_at.isoformat() if sess.ended_at else None,
     }
