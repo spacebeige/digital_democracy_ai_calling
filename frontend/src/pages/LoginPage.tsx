@@ -15,6 +15,7 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [bootstrapMode, setBootstrapMode] = useState(false);
+  const [signupMode, setSignupMode] = useState(false);
   const [recoveryInfoOpen, setRecoveryInfoOpen] = useState(false);
   const [bootstrapSecret, setBootstrapSecret] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -45,9 +46,12 @@ export function LoginPage() {
           bootstrapSecret ? { headers: { 'X-Bootstrap-Secret': bootstrapSecret } } : undefined
         );
         setInfo('Initial admin account created. Signing in...');
+      } else if (signupMode && loginMode === 'user') {
+        await apiClient.post('/auth/register', { username: username.trim(), password });
+        setInfo('Citizen account created. Signing in...');
       }
       await login(username, password);
-      navigate('/', { replace: true });
+      navigate(loginMode === 'admin' ? '/' : '/citizen', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
@@ -111,6 +115,7 @@ export function LoginPage() {
             type="button"
             onClick={() => {
               setLoginMode('admin');
+              setSignupMode(false);
               setError(null);
             }}
             className="py-2 awaaz-control transition-colors"
@@ -189,8 +194,8 @@ export function LoginPage() {
                 id="login-password"
                 type={showPassword ? 'text' : 'password'}
                 required
-                minLength={6}
-                autoComplete="current-password"
+                minLength={signupMode || bootstrapMode ? 8 : 6}
+                autoComplete={signupMode || bootstrapMode ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full awaaz-control pl-3.5 pr-10 py-2.5 text-sm focus:outline-none"
@@ -248,6 +253,8 @@ export function LoginPage() {
               ? 'Authenticating...'
               : bootstrapMode
               ? 'Bootstrap Admin & Sign In'
+              : signupMode && loginMode === 'user'
+              ? 'Create Citizen Account & Sign In'
               : loginMode === 'admin'
               ? 'Sign In to Admin Console'
               : 'Sign In to Citizen Portal'}
@@ -265,6 +272,20 @@ export function LoginPage() {
               <KeyRound className="w-3.5 h-3.5" />
               {recoveryInfoOpen ? 'Hide recovery instructions' : 'Forgot admin password?'}
             </button>
+            {loginMode === 'user' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSignupMode((prev) => !prev);
+                  setError(null);
+                  setInfo(null);
+                }}
+                className="font-semibold"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {signupMode ? 'Back to Sign In' : 'Create Citizen Account'}
+              </button>
+            )}
             {loginMode === 'admin' && (
               <button
                 type="button"

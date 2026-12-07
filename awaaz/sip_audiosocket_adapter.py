@@ -14,6 +14,7 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -48,21 +49,80 @@ _FALLBACK_REPLY = {
 
 
 class SingleInstanceLock:
-    """Prevent duplicate SIP/AudioSocket voice engines from running concurrently."""
+    """Prevent duplicate SIP/AudioSocket voice engines and manage PID/health metadata."""
 
     def __init__(self, lock_path: Path):
         self.lock_path = lock_path
+        self.meta_path = lock_path.with_suffix(".state.json")
         self._fp = None
 
+    def read_metadata(self) -> dict:
+        if self.meta_path.exists():
+            try:
+                return json.loads(self.meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        if self.lock_path.exists():
+            try:
+                txt = self.lock_path.read_text(encoding="utf-8").strip()
+                if txt.isdigit():
+                    return {"pid": int(txt)}
+            except Exception:
+                pass
+        return {}
+
+    @staticmethod
+    def is_pid_alive(pid: int | None) -> bool:
+        if not pid or pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def is_locked_by_live_process(self) -> tuple[bool, dict]:
+        meta = self.read_metadata()
+        pid = meta.get("pid")
+        if not self.lock_path.exists():
+            return False, meta
+        fp = open(self.lock_path, "a+")
+        try:
+            fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Lock succeeded -> previous owner died
+            fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+            return False, meta
+        except BlockingIOError:
+            return self.is_pid_alive(pid), meta
+        finally:
+            fp.close()
+
     def acquire(self) -> None:
-        self._fp = open(self.lock_path, "w")
+        self._fp = open(self.lock_path, "a+")
         try:
             fcntl.flock(self._fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._fp.seek(0)
+            self._fp.truncate()
             self._fp.write(str(os.getpid()))
             self._fp.flush()
+            self.meta_path.write_text(
+                json.dumps(
+                    {
+                        "pid": os.getpid(),
+                        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "command": " ".join(sys.argv),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
         except BlockingIOError as exc:
+            meta = self.read_metadata()
+            pid = meta.get("pid")
+            self._fp.close()
+            self._fp = None
             raise RuntimeError(
-                f"Another AWAAZ SIP AudioSocket adapter is already running (lock: {self.lock_path})"
+                f"AWAAZ SIP AudioSocket adapter is already running (PID={pid}, lock={self.lock_path})"
             ) from exc
 
     def release(self) -> None:
@@ -73,6 +133,11 @@ class SingleInstanceLock:
             except OSError:
                 pass
             self._fp = None
+        for p in (self.lock_path, self.meta_path):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 class SIPAudioSocketAdapter:
@@ -103,7 +168,29 @@ class SIPAudioSocketAdapter:
         self._lock = SingleInstanceLock(AWAAZ_DIR / ".sip_adapter.pid")
 
     async def run(self) -> None:
+        locked, meta = self._lock.is_locked_by_live_process()
+        if locked:
+            logger.info(
+                "[READY] AWAAZ canonical SIP engine is already running cleanly (PID=%s). "
+                "Use --status, --stop, or --restart.",
+                meta.get("pid"),
+            )
+            return
+
         self._lock.acquire()
+        loop = asyncio.get_running_loop()
+        stop_event = asyncio.Event()
+
+        def _request_shutdown(sig_name: str):
+            logger.info("[SHUTDOWN] Received %s; releasing lock and shutting down cleanly...", sig_name)
+            stop_event.set()
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, _request_shutdown, sig.name)
+            except NotImplementedError:
+                pass
+
         try:
             async def _handle_audiosocket(reader, writer):
                 await AudioSocketHandler(reader, writer, self.sessions, self.audio_queue).handle()
@@ -115,14 +202,17 @@ class SIPAudioSocketAdapter:
 
             ari_task = asyncio.create_task(self._ari_loop())
             workers = [asyncio.create_task(self._worker(i)) for i in range(4)]
+            stop_task = asyncio.create_task(stop_event.wait())
             async with server:
-                await asyncio.gather(ari_task, server.serve_forever(), *workers)
+                done, pending = await asyncio.wait(
+                    [ari_task, stop_task, *workers],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                await self.ari.disconnect()
         finally:
             self._lock.release()
-            try:
-                (AWAAZ_DIR / ".sip_adapter.pid").unlink(missing_ok=True)
-            except OSError:
-                pass
 
     async def _ari_loop(self) -> None:
         """Maintain persistent ARI WebSocket connection with startup validation and reconnect."""

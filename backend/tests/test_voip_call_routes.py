@@ -187,3 +187,26 @@ class TestVoipCallRoutes:
         assert t3.status_code == 200
         assert "shall i register" not in t3.json()["response_text"].lower()
         assert t3.json()["grievance"]["conversation_status"] == "registered"
+
+    def test_citizen_self_registration_and_role_isolation(self):
+        username = f"citizen_{uuid4().hex[:8]}"
+        res = client.post(
+            "/auth/register",
+            json={"username": username, "password": "StrongPassword123!", "role": "ADMIN"},
+        )
+        assert res.status_code == 201
+        body = res.json()
+        assert body["role"] == Role.CITIZEN.value
+        assert body["username"] == username
+        token_headers = {"Authorization": f"Bearer {body['access_token']}"}
+
+        # Duplicate registration rejected with 409
+        dup = client.post(
+            "/auth/register",
+            json={"username": username, "password": "StrongPassword123!"},
+        )
+        assert dup.status_code == 409
+
+        # Self-registered citizen cannot access admin endpoints
+        assert client.get("/auth/users", headers=token_headers).status_code == 403
+        assert client.get("/api/v1/calls/status", headers=token_headers).status_code == 403

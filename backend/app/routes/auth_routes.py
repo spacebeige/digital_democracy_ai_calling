@@ -235,6 +235,42 @@ class GoogleAuthRequest(BaseModel):
     id_token: str = Field(..., min_length=20)
 
 
+class RegisterCitizenRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+@router.post("/register", response_model=TokenResponse, status_code=201)
+def register_citizen(payload: RegisterCitizenRequest, request: Request) -> TokenResponse:
+    """Public citizen self-registration (strictly Role.CITIZEN only)."""
+    db: Session = get_request_db(request)
+    uname = payload.username.strip()
+    if db.query(User).filter(User.username == uname).first():
+        raise HTTPException(status_code=409, detail="Username already exists")
+
+    user = User(
+        username=uname,
+        hashed_password=hash_password(payload.password),
+        role=Role.CITIZEN.value,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(subject=user.username, role=user.role)
+    record_audit_event(
+        db,
+        request_id=getattr(request.state, "request_id", None),
+        actor=user.username,
+        role=user.role,
+        action="AUTH_CITIZEN_REGISTERED",
+        resource=f"/auth/users/{user.id}",
+        status_code=201,
+    )
+    return TokenResponse(access_token=token, role=user.role, username=user.username)
+
+
 @router.post("/google", response_model=TokenResponse)
 def google_sign_in(payload: GoogleAuthRequest, request: Request) -> TokenResponse:
     """Verify Google OAuth ID token (when GOOGLE_CLIENT_ID is configured) and issue a CITIZEN JWT."""

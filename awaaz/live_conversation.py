@@ -292,14 +292,103 @@ async def run_conversation_loop(
         db.close()
 
 
+def _check_sip_status() -> int:
+    import socket
+    import time
+    from src.ari_client import ARIClient
+    from sip_audiosocket_adapter import SingleInstanceLock
+
+    lock = SingleInstanceLock(AWAAZ_DIR / ".sip_adapter.pid")
+    locked, meta = lock.is_locked_by_live_process()
+    pid = meta.get("pid")
+
+    # Check AudioSocket TCP 8090
+    port = int(os.getenv("AUDIOSOCKET_PORT", "8090"))
+    sock_ok = False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1.0)
+        sock_ok = s.connect_ex(("127.0.0.1", port)) == 0
+
+    async def _ari_checks():
+        ari = ARIClient(
+            username=os.getenv("ASTERISK_ARI_USERNAME", "awaaz_ari"),
+            password=os.getenv("ASTERISK_ARI_PASSWORD", "0aebcb6c6511d36e0e44ab3a"),
+            host=os.getenv("ASTERISK_HOST", "127.0.0.1"),
+            ari_port=int(os.getenv("ASTERISK_ARI_PORT", "8088")),
+            stasis_app=os.getenv("ASTERISK_STASIS_APP", "awaaz"),
+        )
+        auth_ok, auth_msg = await ari.verify_auth()
+        app_ok = False
+        if auth_ok and await ari.connect():
+            app_ok = await ari.is_app_registered()
+            await ari.disconnect()
+        return auth_ok, auth_msg, app_ok
+
+    auth_ok, auth_msg, app_ok = asyncio.run(_ari_checks())
+    active_sessions = 0
+    try:
+        from app.models import VoiceSession
+        with SessionLocal() as db:
+            active_sessions = (
+                db.query(VoiceSession)
+                .filter(VoiceSession.status.in_(["CREATED", "LISTENING", "PROCESSING", "SPEAKING", "WAITING_FOR_INPUT"]))
+                .count()
+            )
+    except Exception:
+        pass
+
+    print("=== AWAAZ Canonical Voice Engine Status ===")
+    print(f"PID                 : {pid or 'None'} ({'RUNNING' if locked else 'STOPPED'})")
+    print(f"Process Health      : {'HEALTHY' if (locked and sock_ok) else 'DEGRADED' if locked else 'STOPPED'}")
+    print(f"ARI Connection      : {auth_msg}")
+    print(f"ARI App Registered  : {app_ok}")
+    print(f"AudioSocket (:{port}) : {'LISTENING' if sock_ok else 'DOWN'}")
+    print(f"Active DB Sessions  : {active_sessions}")
+    print(f"Last Health Check   : {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}")
+    return 0 if (locked and sock_ok and auth_ok) else 1
+
+
+def _stop_sip_engine() -> int:
+    import time
+    from sip_audiosocket_adapter import SingleInstanceLock
+
+    lock = SingleInstanceLock(AWAAZ_DIR / ".sip_adapter.pid")
+    locked, meta = lock.is_locked_by_live_process()
+    pid = meta.get("pid")
+    if not locked or not pid:
+        print("[STOP] No running AWAAZ SIP engine found.")
+        return 0
+    print(f"[STOP] Sending SIGTERM to AWAAZ SIP engine (PID={pid})...")
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(25):
+        if not lock.is_pid_alive(pid):
+            print(f"[STOP] AWAAZ SIP engine (PID={pid}) stopped cleanly.")
+            return 0
+        time.sleep(0.2)
+    print(f"[WARN] PID={pid} did not exit within 5s.")
+    return 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="AWAAZ Session-Based Voice Grievance Assistant")
     parser.add_argument("--sip", action="store_true", help="Run Asterisk AudioSocket + ARI SIP adapter using live_conversation engine")
+    parser.add_argument("--status", action="store_true", help="Inspect canonical SIP voice engine health and active sessions")
+    parser.add_argument("--stop", action="store_true", help="Gracefully stop the running canonical SIP voice engine")
+    parser.add_argument("--restart", action="store_true", help="Gracefully restart the canonical SIP voice engine")
     parser.add_argument("--turns", type=int, default=None, help="Max conversation turns")
     parser.add_argument("--test-wav", type=str, default=None, help="Optional WAV file to simulate turns")
     parser.add_argument("--citizen-id", type=str, default="voice-citizen", help="Citizen identifier")
     parser.add_argument("--resume-ticket", type=str, default=None, help="Existing ticket number to resume")
     args = parser.parse_args()
+    if args.status:
+        raise SystemExit(_check_sip_status())
+    if args.stop:
+        raise SystemExit(_stop_sip_engine())
+    if args.restart:
+        _stop_sip_engine()
+        from sip_audiosocket_adapter import run_sip_adapter
+        asyncio.run(run_sip_adapter())
+        return
     if args.sip:
         from sip_audiosocket_adapter import run_sip_adapter
         asyncio.run(run_sip_adapter())

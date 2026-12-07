@@ -245,3 +245,20 @@ class TestAudioSocketProtocol:
         assert validate_outbound_destination(OutboundCallRequest(destination="9999", destination_type="sip_extension")) is not None
         err = validate_outbound_destination(OutboundCallRequest(destination="+919876543210", destination_type="mobile_number"))
         assert err is not None and "OUTBOUND_SIP_TRUNK" in err
+
+    def test_single_instance_lock_prevents_duplicate_and_releases_cleanly(self, tmp_path):
+        from sip_audiosocket_adapter import SingleInstanceLock
+
+        lock_file = tmp_path / ".sip_adapter.pid"
+        l1 = SingleInstanceLock(lock_file)
+        l1.acquire()
+        locked, meta = l1.is_locked_by_live_process()
+        assert locked is True
+        assert meta["pid"] > 0
+
+        l2 = SingleInstanceLock(lock_file)
+        with pytest.raises(RuntimeError, match="already running"):
+            l2.acquire()
+
+        l1.release()
+        assert not lock_file.exists()
