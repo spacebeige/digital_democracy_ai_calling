@@ -11,8 +11,9 @@ cd backend && python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 ## 3. Start AWAAZ Voice Engine (AudioSocket :8090 + ARI)
+Can be launched from either the repository root or `awaaz/`:
 ```bash
-cd awaaz && python3 main.py
+PYTHONPATH=awaaz python3 awaaz/main.py
 ```
 
 ## 4. Start Frontend Dashboard (port 5173)

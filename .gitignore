@@ -38,6 +38,8 @@ dmypy.json
 .env.*
 !.env.example
 .env.local
+awaaz/media/
+asterisk/sounds/ai-generated/
 .env.*.local
 
 # Logs

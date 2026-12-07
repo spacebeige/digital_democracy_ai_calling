@@ -79,24 +79,93 @@ def play_wav_to_device(wav_path: str, output_device: Optional[int]) -> None:
     sd.wait()
 
 
+class LiveConversationEngine:
+    """Canonical AWAAZ voice/NLP engine shared by local mic CLI and SIP AudioSocket adapter."""
+
+    def __init__(self) -> None:
+        Base.metadata.create_all(bind=engine)
+        self.stt = STTProcessor()
+        self.tts = TTSProcessor()
+
+    def open_session(
+        self,
+        *,
+        citizen_id: str = "voice-citizen",
+        language: str = "en",
+        channel: str = "voice",
+        resume_ticket: Optional[str] = None,
+    ):
+        db = SessionLocal()
+        sess = session_svc.create_session(
+            db,
+            citizen_id=citizen_id,
+            language=language,
+            channel=channel,
+            resume_ticket_number=resume_ticket,
+        )
+        sess = session_svc.start_session(db, sess.id)
+        return db, sess
+
+    async def process_wav_turn(
+        self,
+        db,
+        *,
+        session_id: str,
+        wav_path: str,
+        out_wav_path: str,
+        speaker_id: str = "SPEAKER_1",
+    ) -> Optional[dict]:
+        """Run Groq Whisper STT -> voice_session_service (Groq NLP + SmartRouter + DB) -> Sarvam TTS."""
+        stt_res = await self.stt.transcribe(wav_path, language="auto")
+        if not stt_res or not (stt_res.text or "").strip():
+            return None
+
+        transcript = stt_res.text.strip()
+        turn_result = await asyncio.to_thread(
+            session_svc.process_turn,
+            db,
+            session_id=session_id,
+            transcript=transcript,
+            detected_language=stt_res.detected_language,
+            transcription_provider=stt_res.provider or "groq_whisper",
+            speaker_id=speaker_id,
+        )
+        reply = turn_result["response_text"]
+        reply_lang = turn_result["detected_language"]
+        tts_lang = "hi" if reply_lang == "hinglish" else reply_lang
+        tts_ok = await self.tts.synthesize(reply, out_wav_path, language=tts_lang)
+
+        return {
+            **turn_result,
+            "stt_provider": stt_res.provider,
+            "stt_confidence": stt_res.confidence,
+            "tts_lang": tts_lang,
+            "tts_ok": bool(tts_ok and os.path.exists(out_wav_path)),
+            "out_wav_path": out_wav_path,
+        }
+
+    async def synthesize_greeting(self, text: str, out_wav_path: str, language: str = "en") -> bool:
+        ok = await self.tts.synthesize(text, out_wav_path, language=language)
+        return bool(ok and os.path.exists(out_wav_path))
+
+    def close_session(self, db, session_id: str, *, interrupted: bool = False):
+        return session_svc.end_session(db, session_id, interrupted=interrupted)
+
+
 async def run_conversation_loop(
     max_turns: Optional[int] = None,
     test_wav: Optional[str] = None,
     citizen_id: str = "voice-citizen",
     resume_ticket: Optional[str] = None,
 ) -> None:
-    Base.metadata.create_all(bind=engine)
+    engine_core = LiveConversationEngine()
     in_idx, in_name, out_idx, out_name = select_audio_devices()
-
-    db = SessionLocal()
-    sess = session_svc.create_session(
-        db,
+    db, sess = engine_core.open_session(
         citizen_id=citizen_id,
         language="en",
         channel="voice",
-        resume_ticket_number=resume_ticket,
+        resume_ticket=resume_ticket,
     )
-    sess = session_svc.start_session(db, sess.id)
 
     print("=" * 72)
     print("AWAAZ SESSION-BASED MULTILINGUAL GRIEVANCE REDRESSAL")
@@ -106,8 +175,7 @@ async def run_conversation_loop(
     print(f"Selected Microphone : [{in_idx}] {in_name}")
     print(f"Selected Speaker    : [{out_idx}] {out_name}")
 
-    stt = STTProcessor()
-    tts = TTSProcessor()
+    stt = engine_core.stt
     print(f"STT Providers       : {[getattr(p, 'name', type(p).__name__) for p in stt.providers]}")
     print("NLP Engine          : Groq openai/gpt-oss-20b + SmartRouter Layer 3")
     print("TTS Primary         : Sarvam AI")
@@ -174,35 +242,30 @@ async def run_conversation_loop(
 
             print("[STATE] PROCESSING (Groq STT → LangID → Groq NLP → SmartRouter → DB)")
             try:
-                stt_res = await stt.transcribe(wav_path, language="auto")
-                if not stt_res or not (stt_res.text or "").strip():
+                out_wav = os.path.join(tempfile.gettempdir(), f"awaaz_out_{sess.id[:8]}_{turn}.wav")
+                turn_result = await engine_core.process_wav_turn(
+                    db,
+                    session_id=sess.id,
+                    wav_path=wav_path,
+                    out_wav_path=out_wav,
+                )
+                if not turn_result:
                     print("[INFO] Empty/failed STT transcript; returning to LISTENING...")
                     continue
-                transcript = stt_res.text.strip()
+                transcript = turn_result["transcript"]
                 print(
-                    f"[STT] provider={stt_res.provider} lang={stt_res.detected_language} "
-                    f"conf={stt_res.confidence:.2f}"
+                    f"[STT] provider={turn_result['stt_provider']} lang={turn_result['detected_language']} "
+                    f"conf={turn_result['stt_confidence']:.2f}"
                 )
                 print(f"[SPEAKER_1] {transcript}")
 
-                turn_result = await asyncio.to_thread(
-                    session_svc.process_turn,
-                    db,
-                    session_id=sess.id,
-                    transcript=transcript,
-                    detected_language=stt_res.detected_language,
-                    transcription_provider=stt_res.provider or "groq_whisper",
-                    speaker_id="SPEAKER_1",
-                )
                 reply = turn_result["response_text"]
                 reply_lang = turn_result["detected_language"]
                 print(f"[AWAAZ ({reply_lang})] {reply}")
                 if turn_result.get("ticket_number"):
                     print(f"[TICKET] Registered: {turn_result['ticket_number']}")
 
-                tts_lang = "hi" if reply_lang == "hinglish" else reply_lang
-                out_wav = os.path.join(tempfile.gettempdir(), f"awaaz_out_{sess.id[:8]}_{turn}.wav")
-                tts_ok = await tts.synthesize(reply, out_wav, language=tts_lang)
+                tts_ok = turn_result["tts_ok"]
                 print(f"[TTS] status={'OK' if tts_ok else 'FAILED'}")
 
                 if tts_ok and os.path.exists(out_wav):
@@ -231,11 +294,16 @@ async def run_conversation_loop(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="AWAAZ Session-Based Voice Grievance Assistant")
+    parser.add_argument("--sip", action="store_true", help="Run Asterisk AudioSocket + ARI SIP adapter using live_conversation engine")
     parser.add_argument("--turns", type=int, default=None, help="Max conversation turns")
     parser.add_argument("--test-wav", type=str, default=None, help="Optional WAV file to simulate turns")
     parser.add_argument("--citizen-id", type=str, default="voice-citizen", help="Citizen identifier")
     parser.add_argument("--resume-ticket", type=str, default=None, help="Existing ticket number to resume")
     args = parser.parse_args()
+    if args.sip:
+        from sip_audiosocket_adapter import run_sip_adapter
+        asyncio.run(run_sip_adapter())
+        return
     asyncio.run(
         run_conversation_loop(
             max_turns=args.turns,

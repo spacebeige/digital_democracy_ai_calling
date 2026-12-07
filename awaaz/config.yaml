@@ -13,7 +13,7 @@ audiosocket:
   format: "slin"  # slin = PCM16 16kHz (best quality, lowest latency)
 
 playback:
-  media_dir: "../asterisk/sounds/ai-generated"
+  media_dir: "media"
   format: "ulaw"  # always write μ-law for Asterisk playback
 
 vad:

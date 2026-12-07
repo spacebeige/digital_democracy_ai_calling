@@ -1,0 +1,132 @@
+"""Regression tests for cross-platform PlaybackManager, WAV/ulaw audio, ARI PlaybackFinished, and AudioSocket."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import struct
+import sys
+import uuid
+import wave
+
+import pytest
+
+AWAAZ_DIR = Path(__file__).resolve().parents[1]
+if str(AWAAZ_DIR) not in sys.path:
+    sys.path.insert(0, str(AWAAZ_DIR))
+
+from src.ari_client import ARIClient
+from src.audiosocket_handler import AudioSocketHandler
+from src.playback_manager import (
+    DEFAULT_MEDIA_DIR,
+    PlaybackManager,
+    pcm16_to_ulaw,
+    write_pcm16_wav,
+)
+from src.session_store import AWAAZSession, SessionStore
+
+
+class TestPlaybackManagerCrossPlatform:
+    def test_default_media_dir_is_not_mnt_and_is_writable(self):
+        assert "/mnt" not in str(DEFAULT_MEDIA_DIR)
+        assert DEFAULT_MEDIA_DIR == (AWAAZ_DIR / "media").resolve()
+
+        mgr = PlaybackManager()
+        assert mgr.media_dir == DEFAULT_MEDIA_DIR
+        assert mgr.media_dir.exists()
+        assert mgr.media_dir.is_dir()
+
+    def test_auto_creates_missing_nested_dir_and_rejects_unwritable_path(self, tmp_path):
+        nested = tmp_path / "nested" / "media"
+        mgr = PlaybackManager(media_dir=nested)
+        assert nested.exists()
+
+        # Passing a regular file as media_dir must raise RuntimeError (not silently suppressed)
+        file_as_dir = tmp_path / "not_a_dir"
+        file_as_dir.write_text("x")
+        with pytest.raises(RuntimeError):
+            PlaybackManager(media_dir=file_as_dir)
+
+    def test_wav_creation_resampling_concurrent_filenames_and_cleanup(self, tmp_path):
+        mgr = PlaybackManager(media_dir=tmp_path)
+
+        # 16kHz mono PCM16 silence/tone (0.1s = 1600 samples = 3200 bytes)
+        pcm_16k = b"\x00\x01" * 1600
+        wav_path = write_pcm16_wav(tmp_path / "sample.wav", pcm_16k, sample_rate=16000, channels=1)
+        assert wav_path.exists()
+        with wave.open(str(wav_path), "rb") as wf:
+            assert wf.getnchannels() == 1
+            assert wf.getsampwidth() == 2
+            assert wf.getframerate() == 16000
+            assert len(wf.readframes(1600)) == 3200
+
+        ulaw_8k = pcm16_to_ulaw(pcm_16k, src_rate=16000, target_rate=8000)
+        assert len(ulaw_8k) == 800  # 0.1s at 8kHz, 1 byte per sample
+
+        p1 = mgr.build_turn_filepath("sess-a", 1)
+        p2 = mgr.build_turn_filepath("sess-a", 1)
+        p3 = mgr.build_turn_filepath("sess-b", 1)
+        assert p1 != p2 != p3
+
+        p1.write_bytes(ulaw_8k)
+        p2.write_bytes(ulaw_8k)
+        p3.write_bytes(ulaw_8k)
+        removed = mgr.cleanup_session_files("sess-a")
+        assert removed == 2
+        assert not p1.exists()
+        assert not p2.exists()
+        assert p3.exists()
+
+    def test_playback_waits_for_ari_playback_finished_event(self, tmp_path):
+        mgr = PlaybackManager(media_dir=tmp_path)
+        ari = ARIClient("user", "pass", "127.0.0.1", 8088, "awaaz")
+
+        async def _fake_play(channel_id: str, sound_file: str):
+            pb_id = "pb-test-123"
+            asyncio.get_running_loop().call_later(0.05, ari.notify_playback_finished, pb_id)
+            return pb_id
+
+        ari.play_sound = _fake_play  # type: ignore[method-assign]
+        sess = AWAAZSession(session_id="sess-pb", channel_id="ch-1", turn_number=1)
+        pcm_16k = b"\x00\x00" * 1600
+        pb = asyncio.run(mgr.play_tts_file(sess, pcm_16k, ari, src_rate=16000))
+        assert pb == "pb-test-123"
+        assert mgr.cleanup_session_files("sess-pb") == 1
+
+
+class TestAudioSocketProtocol:
+    def test_audiosocket_uuid_bind_and_audio_frame_queueing(self):
+        async def _run():
+            store = SessionStore()
+            sess = await store.create("ch-as-1")
+            call_uuid = str(uuid.uuid4())
+            await store.bind_uuid(sess.session_id, call_uuid)
+
+            q: asyncio.Queue = asyncio.Queue()
+            reader = asyncio.StreamReader()
+
+            # Frame 1: UUID (type 0x00, len 16)
+            u_bytes = uuid.UUID(call_uuid).bytes
+            reader.feed_data(struct.pack(">BH", 0x00, len(u_bytes)) + u_bytes)
+
+            # Frame 2: Audio PCM16 (type 0x10, len 640)
+            pcm_chunk = b"\x01\x02" * 320
+            reader.feed_data(struct.pack(">BH", 0x10, len(pcm_chunk)) + pcm_chunk)
+
+            # Frame 3: Hangup (type 0x00, len 0)
+            reader.feed_data(struct.pack(">BH", 0x00, 0))
+            reader.feed_eof()
+
+            class _DummyWriter:
+                def write(self, data): pass
+                async def drain(self): pass
+                def close(self): pass
+                async def wait_closed(self): pass
+
+            handler = AudioSocketHandler(reader, _DummyWriter(), store, q)
+            await handler.handle()
+            sid, queued_pcm = await q.get()
+            assert sid == sess.session_id
+            assert queued_pcm == pcm_chunk
+
+        asyncio.run(_run())

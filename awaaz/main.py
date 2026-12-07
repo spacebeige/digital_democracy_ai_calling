@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 import tempfile
+from typing import Optional
 import uuid
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from src.ari_client import ARIClient
 from src.session_store import SessionStore, AWAAZSession
 from src.audiosocket_handler import AudioSocketHandler
 from src.vad import VADProcessor
-from src.playback_manager import PlaybackManager, pcm16_to_ulaw
+from src.playback_manager import PlaybackManager, pcm16_to_ulaw, write_pcm16_wav
 from src.barge_in_gate import BargeInGate
 from src.pipeline.stt import STTProcessor
 from src.pipeline.nlp import ModelProcessor, check_emergency, update_session_from_nlp, parse_llm_output
@@ -37,8 +38,13 @@ logging.basicConfig(
 class AWAAZEngine:
     """Main AWAAZ orchestrator."""
 
-    def __init__(self, config_path: str = "config.yaml"):
-        self.config = self._load_config(config_path)
+    def __init__(self, config_path: Optional[str] = None):
+        resolved_cfg = (
+            Path(config_path)
+            if config_path
+            else Path(__file__).resolve().parent / "config.yaml"
+        )
+        self.config = self._load_config(str(resolved_cfg))
         self.sessions = SessionStore()
         self.audio_queue = asyncio.Queue()
         self.ari = None
@@ -102,8 +108,9 @@ class AWAAZEngine:
         self.tts = TTSProcessor()
         await self.tts.load()
 
+        default_media_dir = Path(__file__).resolve().parent / "media"
         self.playback_mgr = PlaybackManager(
-            media_dir=self.config.get("playback", {}).get("media_dir", "/mnt/asterisk_media/ai-generated")
+            media_dir=self.config.get("playback", {}).get("media_dir") or default_media_dir
         )
 
         # Initialize ARI
@@ -218,14 +225,15 @@ class AWAAZEngine:
             logger.error(f"Stasis start error: {e}", exc_info=True)
 
     async def _cleanup_call_resources(self, session: AWAAZSession):
-        """Hang up externalMedia leg and destroy mixing bridge."""
+        """Hang up externalMedia leg, destroy mixing bridge, and clean up session audio."""
         res = self._call_resources.pop(session.session_id, None)
-        if not res:
-            return
-        if res.get("ext_channel_id"):
-            await self.ari.hangup_channel(res["ext_channel_id"])
-        if res.get("bridge_id"):
-            await self.ari.destroy_bridge(res["bridge_id"])
+        if res:
+            if res.get("ext_channel_id"):
+                await self.ari.hangup_channel(res["ext_channel_id"])
+            if res.get("bridge_id"):
+                await self.ari.destroy_bridge(res["bridge_id"])
+        if self.playback_mgr:
+            self.playback_mgr.cleanup_session_files(session.session_id)
 
     async def _on_stasis_end(self, event: dict):
         """Handle call hangup."""
@@ -299,10 +307,10 @@ class AWAAZEngine:
             if not utterance or len(utterance) == 0:
                 return
 
-            # Save temp audio file
+            # Save temp WAV file with valid RIFF/WAV header for Whisper STT
             temp_wav = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-            temp_wav.write(utterance.tobytes())
             temp_wav.close()
+            write_pcm16_wav(temp_wav.name, utterance.tobytes(), sample_rate=16000, channels=1)
 
             # ── STT ──────────────────────────────────────────────────────────
             # STT transcribes and natively detects language
@@ -463,7 +471,7 @@ class AWAAZEngine:
 
 async def main():
     """Entry point."""
-    engine = AWAAZEngine("config.yaml")
+    engine = AWAAZEngine()
     await engine.run()
 
 

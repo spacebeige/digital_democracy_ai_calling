@@ -5,8 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTAINER_NAME="awaaz-asterisk"
 
 docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
-mkdir -p "${ROOT_DIR}/asterisk/sounds/ai-generated"
-chmod -R 777 "${ROOT_DIR}/asterisk/sounds/ai-generated"
+mkdir -p "${ROOT_DIR}/awaaz/media"
+chmod -R 777 "${ROOT_DIR}/awaaz/media"
 
 docker run -d \
   --name "${CONTAINER_NAME}" \
@@ -20,7 +20,7 @@ docker run -d \
   -v "${ROOT_DIR}/asterisk/http.conf:/etc/asterisk/http.conf:ro" \
   -v "${ROOT_DIR}/asterisk/ari.conf:/etc/asterisk/ari.conf:ro" \
   -v "${ROOT_DIR}/asterisk/rtp.conf:/etc/asterisk/rtp.conf:ro" \
-  -v "${ROOT_DIR}/asterisk/sounds/ai-generated:/var/lib/asterisk/sounds/ai-generated" \
+  -v "${ROOT_DIR}/awaaz/media:/var/lib/asterisk/sounds/ai-generated" \
   andrius/asterisk:latest
 
 echo "[AWAAZ] Started Asterisk container '${CONTAINER_NAME}'."

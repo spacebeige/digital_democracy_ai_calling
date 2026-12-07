@@ -87,8 +87,14 @@ class ARIClient:
             self.http_session = None
         logger.info("ARI disconnected")
 
-    async def listen_events(self, handler: Callable[[str, Dict], None]):
-        """Listen for ARI events and dispatch to handler."""
+    async def _safe_dispatch(self, handler: Callable[[str, Dict], Any], event_type: str, event: Dict[str, Any]):
+        try:
+            await handler(event_type, event)
+        except Exception as exc:
+            logger.error(f"ARI handler error for {event_type}: {exc}", exc_info=True)
+
+    async def listen_events(self, handler: Callable[[str, Dict], Any]):
+        """Listen for ARI events and dispatch to handler without blocking WebSocket reads."""
         if not self.websocket:
             logger.error("WebSocket not connected")
             return
@@ -102,7 +108,7 @@ class ARIClient:
                         pb_id = (event.get("playback") or {}).get("id")
                         if pb_id:
                             self.notify_playback_finished(pb_id)
-                    await handler(event_type, event)
+                    asyncio.create_task(self._safe_dispatch(handler, event_type, event))
                 except json.JSONDecodeError:
                     logger.warning(f"Failed to parse ARI event: {message}")
         except Exception as e:
