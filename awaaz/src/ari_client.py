@@ -242,6 +242,18 @@ class ARIClient:
         resp = await self.send_command("POST", "channels/externalMedia", data=payload)
         return resp.get("id")
 
+    async def is_app_registered(self) -> bool:
+        """Check whether the configured Stasis application is currently registered in ARI."""
+        resp = await self.send_command("GET", f"applications/{self.stasis_app}")
+        return resp.get("status", 200) < 400 and bool(resp.get("name"))
+
+    async def get_endpoint_state(self, extension: str, tech: str = "PJSIP") -> Optional[str]:
+        """Return endpoint state ('online', 'offline', etc.) or None if not found."""
+        resp = await self.send_command("GET", f"endpoints/{tech}/{extension}")
+        if resp.get("status", 200) >= 400:
+            return None
+        return resp.get("state")
+
     async def originate_local_sip_call(
         self,
         extension: str,

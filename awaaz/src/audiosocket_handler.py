@@ -30,8 +30,9 @@ class AudioSocketHandler:
                 return
 
             frame_type, frame_data = uuid_frame
-            if frame_type != 0x00:
-                logger.error(f"Expected UUID frame (0x00), got 0x{frame_type:02x}")
+            # Asterisk AudioSocket sends 0x01 for UUID (accept 0x00 for legacy tests)
+            if frame_type not in (0x00, 0x01):
+                logger.error(f"Expected UUID frame (0x01/0x00), got 0x{frame_type:02x}")
                 return
 
             # UUID is 16 bytes
@@ -76,11 +77,14 @@ class AudioSocketHandler:
 
                 frame_type, frame_data = frame
 
-                if frame_type == 0x10:  # Audio frame
+                if frame_type in (0x10, 0x12):  # Audio frame (8kHz slin or 16kHz slin16)
                     # Queue audio for processing
                     await self.audio_queue.put((self.channel_id, frame_data))
                 elif frame_type == 0x00 and len(frame_data) == 0:  # Hangup
                     logger.info(f"Hangup received for {self.channel_id}")
+                    break
+                elif frame_type == 0xFF:  # Error frame
+                    logger.warning(f"AudioSocket error frame for {self.channel_id}: {frame_data!r}")
                     break
             except asyncio.CancelledError:
                 break

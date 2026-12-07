@@ -105,9 +105,9 @@ class TestAudioSocketProtocol:
             q: asyncio.Queue = asyncio.Queue()
             reader = asyncio.StreamReader()
 
-            # Frame 1: UUID (type 0x00, len 16)
+            # Frame 1: Asterisk standard UUID (type 0x01, len 16)
             u_bytes = uuid.UUID(call_uuid).bytes
-            reader.feed_data(struct.pack(">BH", 0x00, len(u_bytes)) + u_bytes)
+            reader.feed_data(struct.pack(">BH", 0x01, len(u_bytes)) + u_bytes)
 
             # Frame 2: Audio PCM16 (type 0x10, len 640)
             pcm_chunk = b"\x01\x02" * 320
@@ -130,3 +130,14 @@ class TestAudioSocketProtocol:
             assert queued_pcm == pcm_chunk
 
         asyncio.run(_run())
+
+    def test_8khz_to_16khz_resampling_helper(self):
+        from sip_audiosocket_adapter import SIPAudioSocketAdapter
+
+        adapter = SIPAudioSocketAdapter.__new__(SIPAudioSocketAdapter)
+        adapter._ratecv_states = {}
+        pcm_8k_20ms = b"\x00\x01" * 160  # 320 bytes = 20ms @ 8kHz
+        pcm_16k_1 = adapter._normalize_pcm_to_16k("sess-rate", pcm_8k_20ms)
+        pcm_16k_2 = adapter._normalize_pcm_to_16k("sess-rate", pcm_8k_20ms)
+        assert 636 <= len(pcm_16k_1) <= 640
+        assert len(pcm_16k_2) == 640  # subsequent 20ms chunks @ 16kHz
