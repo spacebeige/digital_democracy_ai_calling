@@ -33,14 +33,21 @@ build/
 dmypy.json
 .hypothesis/
 
-# Environment variables
+# Environment variables & runtime secrets/locks
 .env
 .env.*
 !.env.example
+!.env.*.example
+!*.env.example
 .env.local
+.env.*.local
+awaaz/.sip_adapter.pid
+awaaz/.sip_adapter.state.json
 awaaz/media/
 asterisk/sounds/ai-generated/
-.env.*.local
+*.pem
+*.key
+client_secret_*.json
 
 # Logs
 *.log
