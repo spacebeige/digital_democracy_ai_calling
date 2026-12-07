@@ -82,3 +82,43 @@ class TestVoipCallRoutes:
             hang = client.post(f"/api/v1/calls/{call['call_id']}/hangup", headers=adm)
             assert hang.status_code == 200
             assert hang.json()["state"] == "CANCELLED"
+
+    def test_multilingual_sms_templates_and_sip_pending_status(self):
+        from app.database import SessionLocal
+        from app.services.sms_service import (
+            build_localized_ticket_sms_body,
+            dispatch_multilingual_ticket_sms,
+            is_valid_mobile_number,
+        )
+
+        assert is_valid_mobile_number("1002") is False
+        assert is_valid_mobile_number("+919876543210") is True
+
+        hi_body = build_localized_ticket_sms_body(
+            language="hi",
+            ticket_id="DD-WAT-2026-999999",
+            summary="Water supply interrupted",
+            department="Water Supply Department",
+        )
+        assert "AWAAZ" in hi_body and "Water Supply Department" in hi_body
+
+        mr_body = build_localized_ticket_sms_body(
+            language="mr",
+            ticket_id="DD-WAT-2026-999999",
+            summary="पाणी पुरवठा बंद",
+            department="Water Supply Department",
+        )
+        assert "AWAAZ" in mr_body
+
+        with SessionLocal() as db:
+            res = dispatch_multilingual_ticket_sms(
+                db,
+                mobile_number="1002",
+                ticket_id="DD-WAT-2026-999999",
+                session_id="sess-sip-test",
+                language="hi",
+                summary="Water issue",
+                department="Water Supply Department",
+            )
+            assert res["status"] == "PENDING_NO_MOBILE"
+            assert res["sent"] is False

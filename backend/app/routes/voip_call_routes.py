@@ -85,8 +85,13 @@ def _refresh_call_from_ari_and_db(call_rec: dict[str, Any], db: Session) -> dict
         ctx = json.loads(sess.session_context_json or "{}")
         grievance = json.loads(sess.grievance_state_json or "{}")
         call_rec["workflow"] = ctx.get("active_workflow") or "general"
+        call_rec["intent"] = ctx.get("active_intent")
         call_rec["department"] = grievance.get("department")
         call_rec["ticket_number"] = grievance.get("ticket_number")
+        if grievance.get("ticket_number"):
+            from app.models import SMSDeliveryRecord
+            sms_rec = db.query(SMSDeliveryRecord).filter(SMSDeliveryRecord.ticket_id == grievance["ticket_number"]).order_by(SMSDeliveryRecord.id.desc()).first()
+            call_rec["sms_status"] = sms_rec.status if sms_rec else "PENDING_NO_MOBILE"
         if sess.status == "COMPLETED" and call_rec["state"] not in _TERMINAL_STATES:
             call_rec["state"] = "COMPLETED"
             call_rec["ended_at"] = sess.ended_at.isoformat() if sess.ended_at else datetime.utcnow().isoformat()
@@ -207,6 +212,7 @@ def originate_outbound_call(
             "AWAAZ_CALL_ID": call_id,
             "AWAAZ_CALL_UUID": call_uuid,
             "AWAAZ_SESSION_ID": sess.id,
+            "AWAAZ_DB_SESSION_ID": sess.id,
         },
     }
 

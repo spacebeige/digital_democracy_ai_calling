@@ -234,3 +234,14 @@ class TestAudioSocketProtocol:
         assert (adapter._diag_root / "sess-diag-1" / "metadata.json").exists()
         assert (adapter._diag_root / "sess-diag-1" / "turn_001_stt_input.wav").exists()
         assert (adapter._diag_root / "sess-diag-1" / "turn_001_tts_raw.wav").exists()
+
+    def test_outbound_destination_validation_and_mobile_guard(self, monkeypatch):
+        from outbound_call_service import OutboundCallRequest, validate_outbound_destination
+
+        monkeypatch.delenv("OUTBOUND_SIP_TRUNK", raising=False)
+        monkeypatch.delenv("TWILIO_VOICE_ENABLED", raising=False)
+
+        assert validate_outbound_destination(OutboundCallRequest(destination="1002", destination_type="sip_extension")) is None
+        assert validate_outbound_destination(OutboundCallRequest(destination="9999", destination_type="sip_extension")) is not None
+        err = validate_outbound_destination(OutboundCallRequest(destination="+919876543210", destination_type="mobile_number"))
+        assert err is not None and "OUTBOUND_SIP_TRUNK" in err

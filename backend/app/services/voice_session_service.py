@@ -368,7 +368,10 @@ def _localized_reply(lang: str, key: str, **kwargs: Any) -> str:
             "ask_issue": "Please describe the civic issue or grievance you would like to report.",
             "ask_location": "I understand. Which ward or locality is this issue in?",
             "confirm_summary": "Thank you. Your {service} complaint for {loc}{dur} is ready for registration. Shall I register this complaint?",
-            "registered": "Your complaint has been registered. Your ticket number is {ticket}. It has been routed to the {dept}.",
+            "registered": (
+                "Your grievance has been successfully registered. Your ticket number is {ticket}. "
+                "It has been forwarded to {dept}. {deadline_phrase}"
+            ),
             "confirm_end": "Your grievance has not been registered yet. Would you like to end the session anyway?",
             "ended": "Thank you for contacting Digital Democracy AI. Your session has been saved. Goodbye.",
             "followup": "Your ticket {ticket} is active with {dept} (status: {status}). Do you have any other questions?",
@@ -379,7 +382,10 @@ def _localized_reply(lang: str, key: str, **kwargs: Any) -> str:
             "ask_issue": "कृपया अपनी समस्या या शिकायत विस्तार से बताएं।",
             "ask_location": "मैं समझ गया। कृपया बताएं यह समस्या किस वार्ड या इलाके में है?",
             "confirm_summary": "धन्यवाद। {loc}{dur} से संबंधित आपकी {service} शिकायत दर्ज करने के लिए तैयार है। क्या मैं इसे दर्ज कर दूँ?",
-            "registered": "आपकी शिकायत सफलतापूर्वक दर्ज कर ली गई है। आपका टिकट नंबर {ticket} है। इसे {dept} को भेज दिया गया है।",
+            "registered": (
+                "आपकी शिकायत सफलतापूर्वक दर्ज कर ली गई है। आपका टिकट नंबर {ticket} है। "
+                "आपकी शिकायत {dept} विभाग को भेज दी गई है। {deadline_phrase}"
+            ),
             "confirm_end": "आपकी शिकायत अभी दर्ज नहीं हुई है। क्या आप वाकई बातचीत बंद करना चाहते हैं?",
             "ended": "डिजिटल डेमोक्रेसी एआई से संपर्क करने के लिए धन्यवाद। आपका सत्र सुरक्षित कर लिया गया है। नमस्ते।",
             "followup": "आपका टिकट {ticket} ({dept}) सक्रिय है। क्या आप कुछ और पूछना चाहते हैं?",
@@ -390,7 +396,10 @@ def _localized_reply(lang: str, key: str, **kwargs: Any) -> str:
             "ask_issue": "कृपया तुमची तक्रार सविस्तर सांगा.",
             "ask_location": "समजले. ही समस्या कोणत्या वॉर्ड किंवा परिसरात आहे?",
             "confirm_summary": "धन्यवाद. {loc}{dur} मधील तुमची {service} तक्रार नोंदणीसाठी तयार आहे. मी ही तक्रार नोंदवू का?",
-            "registered": "तुमची तक्रार यशस्वीरित्या नोंदवली गेली आहे. तुमचा तिकीट क्रमांक {ticket} आहे. ही तक्रार {dept} कडे पाठवली आहे.",
+            "registered": (
+                "आपली तक्रार यशस्वीरीत्या नोंदवली आहे। आपला तिकीट क्रमांक {ticket} आहे। "
+                "आपली तक्रार {dept} विभागाकडे पाठवली आहे। {deadline_phrase}"
+            ),
             "confirm_end": "तुमची तक्रार अद्याप नोंदवली गेली नाही. तुम्हाला संभाषण बंद करायचे आहे का?",
             "ended": "डिजिटल डेमोक्रसी एआयशी संपर्क साधल्याबद्दल धन्यवाद. तुमचे सत्र जतन केले आहे.",
             "followup": "तुमचा तिकीट क्रमांक {ticket} ({dept}) सक्रिय आहे. आणखी काही प्रश्न आहेत का?",
@@ -401,7 +410,10 @@ def _localized_reply(lang: str, key: str, **kwargs: Any) -> str:
             "ask_issue": "Kripya apni samasya ya complaint detail mein batayein.",
             "ask_location": "Samajh gaya. Yeh samasya kis ward ya locality mein hai?",
             "confirm_summary": "Dhanyavaad. {loc}{dur} ki aapki {service} complaint register karne ke liye ready hai. Kya main ise register kar doon?",
-            "registered": "Aapki complaint register ho gayi hai. Aapka ticket number {ticket} hai. Ise {dept} ko route kar diya gaya hai.",
+            "registered": (
+                "Aapki complaint register ho gayi hai. Aapka ticket number {ticket} hai. "
+                "Ise {dept} ko bhej diya gaya hai. {deadline_phrase}"
+            ),
             "confirm_end": "Aapki complaint abhi register nahi hui hai. Kya aap session band karna chahte hain?",
             "ended": "Digital Democracy AI se sampark karne ke liye dhanyavaad. Session save ho gaya hai.",
             "followup": "Aapka ticket {ticket} ({dept}) active hai. Kya aap kuch aur poochna chahte hain?",
@@ -731,9 +743,41 @@ def process_turn(
         g_state.conversation_status = "registered"
         if ticket_row.ticket_number not in ctx.ticket_references:
             ctx.ticket_references.append(ticket_row.ticket_number)
-        reply = _localized_reply(lang, "registered", ticket=ticket_row.ticket_number, dept=dept_name)
+
+        deadline_phrase = {
+            "hi": "अपेक्षित समाधान तिथि अभी निर्धारित नहीं हुई है।",
+            "mr": "अपेक्षित निवारण तारीख अद्याप निश्चित झालेली नाही.",
+            "hinglish": "Expected resolution date abhi confirm nahi hui hai.",
+            "en": "The expected resolution timeline has not yet been confirmed.",
+        }.get(lang, "The expected resolution timeline has not yet been confirmed.")
+        reply = _localized_reply(
+            lang,
+            "registered",
+            ticket=ticket_row.ticket_number,
+            dept=dept_name,
+            deadline_phrase=deadline_phrase,
+        )
         sess.status = SessionState.LISTENING.value
         _log_event(db, session_id, "GRIEVANCE_REGISTERED", {"ticket_number": ticket_row.ticket_number, "department": dept_code})
+
+        # Multilingual SMS notification (never rolls back ticket, never sends to SIP extension)
+        try:
+            from app.services.sms_service import dispatch_multilingual_ticket_sms, is_valid_mobile_number
+
+            mobile_target = sess.citizen_id if is_valid_mobile_number(sess.citizen_id) else None
+            sms_res = dispatch_multilingual_ticket_sms(
+                db,
+                mobile_number=mobile_target,
+                ticket_id=ticket_row.ticket_number,
+                session_id=session_id,
+                language=lang,
+                summary=g_state.issue_summary or ticket_row.description,
+                department=dept_name,
+                expected_resolution_date=None,
+            )
+            _log_event(db, session_id, "SMS_NOTIFICATION", sms_res)
+        except Exception:
+            pass
     else:
         reply_parts: list[str] = []
 
@@ -853,6 +897,7 @@ def process_turn(
         "scheme_eligibility": ctx.scheme_eligibility_state,
         "grievance": g_state.model_dump(),
         "ticket_number": g_state.ticket_number,
+        "sms_status": sms_res.get("status") if "sms_res" in locals() else None,
     }
 
 

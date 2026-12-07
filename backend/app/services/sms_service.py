@@ -255,3 +255,113 @@ def classify_inbound_keyword(body: str) -> str:
     if tokens & _HELP_KEYWORDS:
         return "HELP"
     return "MESSAGE"
+
+
+def is_valid_mobile_number(phone: str | None) -> bool:
+    """Return True only for real >=10-digit mobile numbers, never short SIP extensions like 1002."""
+    digits = NON_DIGIT_PATTERN.sub("", phone or "")
+    return len(digits) >= 10
+
+
+def build_localized_ticket_sms_body(
+    *,
+    language: str,
+    ticket_id: str,
+    summary: str,
+    department: str,
+    expected_resolution_date: str | None = None,
+) -> str:
+    """Build multilingual (hi/mr/en) grievance confirmation text with AWAAZ identification."""
+    lang = (language or "en").lower()
+    deadline_str = expected_resolution_date or {
+        "hi": "प्रक्रियाधीन (तिथि शीघ्र सूचित की जाएगी)",
+        "mr": "प्रक्रियेत (तारीख लवकरच कळवली जाईल)",
+        "en": "Pending confirmation",
+    }.get(lang, "Pending confirmation")
+
+    if lang == "hi":
+        return (
+            f"AWAAZ नागरिक सहायता: आपकी शिकायत सफलतापूर्वक दर्ज कर ली गई है।\n"
+            f"सारांश: {summary}\n"
+            f"विभाग: {department}\n"
+            f"अपेक्षित समाधान तिथि: {deadline_str}"
+        )
+    if lang == "mr":
+        return (
+            f"AWAAZ नागरिक सहाय्य: आपली तक्रार यशस्वीरीत्या नोंदवली आहे.\n"
+            f"तपशील: {summary}\n"
+            f"विभाग: {department}\n"
+            f"अपेक्षित निवारण तारीख: {deadline_str}"
+        )
+    return (
+        f"AWAAZ Citizen Assistance: Your grievance has been recorded.\n"
+        f"Summary: {summary}\n"
+        f"Department: {department}\n"
+        f"Expected Resolution Date: {deadline_str}"
+    )
+
+
+def dispatch_multilingual_ticket_sms(
+    db,
+    *,
+    mobile_number: str | None,
+    ticket_id: str,
+    session_id: str,
+    language: str,
+    summary: str,
+    department: str,
+    expected_resolution_date: str | None = None,
+) -> dict:
+    """Send or safely record pending SMS notification without ever rolling back a ticket."""
+    from app.models import SMSDeliveryRecord
+
+    if not is_valid_mobile_number(mobile_number):
+        rec = SMSDeliveryRecord(
+            ticket_id=ticket_id,
+            session_id=session_id,
+            to_number=str(mobile_number or "SIP_NO_MOBILE")[:32],
+            status="PENDING_NO_MOBILE",
+            error_code="NO_MOBILE_ON_LOCAL_SIP",
+        )
+        db.add(rec)
+        db.commit()
+        return {"status": "PENDING_NO_MOBILE", "record_id": rec.id, "sent": False}
+
+    custom_text = build_localized_ticket_sms_body(
+        language=language,
+        ticket_id=ticket_id,
+        summary=summary,
+        department=department,
+        expected_resolution_date=expected_resolution_date,
+    )
+    try:
+        res = send_ticket_sms(
+            to=mobile_number or "",
+            custom_text=custom_text,
+            ticket_id=ticket_id,
+            session_id=session_id,
+            ticket_metadata={"issue": summary, "status": "REGISTERED"},
+        )
+        status_val = str(res.get("status") or ("accepted" if res.get("success") else "failed"))
+        rec = SMSDeliveryRecord(
+            ticket_id=ticket_id,
+            session_id=session_id,
+            to_number=(res.get("to") or str(mobile_number))[:32],
+            message_sid=res.get("sid"),
+            status=status_val,
+            error_code=None if res.get("success") else "DISPATCH_FAILED",
+        )
+        db.add(rec)
+        db.commit()
+        return {"status": status_val, "record_id": rec.id, "sid": res.get("sid"), "sent": bool(res.get("success"))}
+    except Exception as exc:
+        rec = SMSDeliveryRecord(
+            ticket_id=ticket_id,
+            session_id=session_id,
+            to_number=str(mobile_number)[:32],
+            status="FAILED",
+            error_code=type(exc).__name__[:64],
+        )
+        db.add(rec)
+        db.commit()
+        return {"status": "FAILED", "record_id": rec.id, "error": str(exc), "sent": False}

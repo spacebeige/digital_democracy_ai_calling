@@ -202,12 +202,33 @@ class SIPAudioSocketAdapter:
             if ext_channel_id:
                 await self.ari.add_channel_to_bridge(bridge_id, ext_channel_id)
 
-        db, db_sess = await asyncio.to_thread(
-            self.engine.open_session,
-            citizen_id=caller_num,
-            language="en",
-            channel=f"asterisk_{direction}",
-        )
+        existing_db_sid = None
+        pref_lang = "en"
+        if direction == "outbound":
+            existing_db_sid = (await self.ari.send_command("GET", f"channels/{channel_id}/variable?variable=AWAAZ_DB_SESSION_ID")).get("value") or None
+            pref = (await self.ari.send_command("GET", f"channels/{channel_id}/variable?variable=AWAAZ_PREFERRED_LANG")).get("value") or "en"
+            pref_lang = "en" if pref == "auto" else pref
+
+        if existing_db_sid:
+            from app.database import SessionLocal
+            from app.models import VoiceSession
+            db = SessionLocal()
+            db_sess = db.query(VoiceSession).filter(VoiceSession.id == existing_db_sid).first()
+            if not db_sess:
+                db.close()
+                db, db_sess = await asyncio.to_thread(
+                    self.engine.open_session,
+                    citizen_id=caller_num,
+                    language=pref_lang,
+                    channel=f"asterisk_{direction}",
+                )
+        else:
+            db, db_sess = await asyncio.to_thread(
+                self.engine.open_session,
+                citizen_id=caller_num,
+                language=pref_lang,
+                channel=f"asterisk_{direction}",
+            )
         self._db_sessions[session.session_id] = (db, db_sess.id)
         self._call_resources[session.session_id] = {
             "bridge_id": bridge_id or "",
@@ -232,8 +253,13 @@ class SIPAudioSocketAdapter:
             db_sess.id,
         )
 
+        outbound_greetings = {
+            "hi": "नमस्ते, मैं AWAAZ नागरिक सहायता प्रणाली से बोल रहा हूँ। क्या अभी बात करने का सही समय है? कृपया बताएं मैं आपकी क्या मदद कर सकता हूँ।",
+            "mr": "नमस्कार, मी AWAAZ नागरिक सहाय्य प्रणालीतून बोलत आहे. आता बोलणे सोयीचे आहे का? कृपया सांगा मी तुम्हाला कशी मदत करू शकेन.",
+            "en": "Hello, this is AWAAZ, the citizen assistance system. Is this a convenient time to speak? Please tell me what issue or government service you need help with.",
+        }
         greeting = (
-            "Hello, this is AWAAZ calling from Digital Democracy. How can I assist you with any civic issue or government scheme today?"
+            outbound_greetings.get(pref_lang, outbound_greetings["en"])
             if direction == "outbound"
             else "Hello, welcome to AWAAZ. Please tell me about your civic issue or government scheme question."
         )
@@ -241,7 +267,7 @@ class SIPAudioSocketAdapter:
         try:
             t_tts = time.monotonic()
             logger.info("[TTS_START] call_id=%s session_id=%s greeting=True", call_uuid, db_sess.id)
-            if await asyncio.wait_for(self.engine.synthesize_greeting(greeting, greet_wav, language="en"), timeout=20.0):
+            if await asyncio.wait_for(self.engine.synthesize_greeting(greeting, greet_wav, language=pref_lang), timeout=20.0):
                 logger.info("[TTS_DONE] call_id=%s session_id=%s elapsed_ms=%.0f", call_uuid, db_sess.id, (time.monotonic() - t_tts) * 1000)
                 await self._play_wav_over_ari(session, greet_wav, call_uuid)
         except Exception as exc:
