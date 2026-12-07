@@ -1,0 +1,14 @@
+[Unit]
+Description=AWAAZ Production VoIP & Citizen Platform Stack
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/awaaz/infrastructure/cloud/oracle
+ExecStart=/usr/bin/docker compose -f docker-compose.production.yml up -d
+ExecStop=/usr/bin/docker compose -f docker-compose.production.yml down
+
+[Install]
+WantedBy=multi-user.target

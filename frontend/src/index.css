@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  --bg: #F4F3EC;
+  --surface: #FBF9F5;
+  --surface-elevated: #FFFFFF;
+  --text-primary: #0B1E14;
+  --text-secondary: #708272;
+  --border: #E2DFD3;
+  --primary: #0F4029;
+  --primary-fg: #FBF9F5;
+  --secondary: #E9E6DA;
+  --secondary-fg: #0B1E14;
+  --accent: #C8F044;
+  --accent-fg: #0B1E14;
+  --success: #166534;
+  --warning: #A16207;
+  --error: #B91C1C;
+  --info: #1E40AF;
+  --shadow: 0 1px 3px rgba(11, 30, 20, 0.05), 0 6px 18px rgba(11, 30, 20, 0.04);
+}
+
+[data-theme="dark"] {
+  --bg: #0B1E14;
+  --surface: #11291C;
+  --surface-elevated: #173424;
+  --text-primary: #F4F3EC;
+  --text-secondary: #9BB09E;
+  --border: #234733;
+  --primary: #C8F044;
+  --primary-fg: #0B1E14;
+  --secondary: #1A3C2A;
+  --secondary-fg: #F4F3EC;
+  --accent: #C8F044;
+  --accent-fg: #0B1E14;
+  --success: #4ADE80;
+  --warning: #FACC15;
+  --error: #F87171;
+  --info: #93C5FD;
+  --shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
+@layer base {
+  body {
+    background-color: var(--bg);
+    color: var(--text-primary);
+    font-family: "Manrope", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-editorial {
+  font-family: "Instrument Serif", Georgia, serif;
+}
+
+.awaaz-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 20px;
+  box-shadow: var(--shadow);
+}
+
+.awaaz-card-elevated {
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 20px;
+  box-shadow: var(--shadow);
+}
+
+.awaaz-control {
+  border-radius: 14px;
+}
