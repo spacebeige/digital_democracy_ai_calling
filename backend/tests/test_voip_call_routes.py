@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from unittest.mock import patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import pytest
@@ -122,3 +123,67 @@ class TestVoipCallRoutes:
             )
             assert res["status"] == "PENDING_NO_MOBILE"
             assert res["sent"] is False
+
+    def test_callback_idempotency_consent_and_ticket_no_repeat(self):
+        cit = _auth(Role.CITIZEN, "cit_cb_1")
+        # Consent required
+        no_consent = client.post(
+            "/api/v1/callbacks",
+            json={"destination": "1002", "destination_type": "sip_extension", "consent_given": False},
+            headers=cit,
+        )
+        assert no_consent.status_code == 400
+
+        # Idempotent sync (duplicate request_uuid / idempotency_key does not create duplicate)
+        req_id = f"cb-test-{uuid4().hex[:8]}"
+        idem_id = f"idem-{req_id}"
+        r1 = client.post(
+            "/api/v1/callbacks",
+            json={
+                "request_uuid": req_id,
+                "idempotency_key": idem_id,
+                "destination": "1002",
+                "destination_type": "sip_extension",
+                "preferred_language": "en",
+                "consent_given": True,
+            },
+            headers=cit,
+        )
+        assert r1.status_code == 201 and r1.json()["deduplicated"] is False
+
+        r2 = client.post(
+            "/api/v1/callbacks",
+            json={
+                "request_uuid": req_id,
+                "idempotency_key": idem_id,
+                "destination": "1002",
+                "destination_type": "sip_extension",
+                "preferred_language": "en",
+                "consent_given": True,
+            },
+            headers=cit,
+        )
+        assert r2.status_code == 201 and r2.json()["deduplicated"] is True
+
+        # Ticket confirmation must NOT repeat after submission
+        sid = client.post("/api/v1/voice/sessions", json={"language": "en"}, headers=cit).json()["session_id"]
+        client.post(f"/api/v1/voice/sessions/{sid}/start", headers=cit)
+        client.post(
+            f"/api/v1/voice/sessions/{sid}/turn",
+            json={"transcript": "No water in Ward 8 for 3 days", "use_llm_phrasing": False},
+            headers=cit,
+        )
+        t2 = client.post(
+            f"/api/v1/voice/sessions/{sid}/turn",
+            json={"transcript": "Yes, register the complaint", "use_llm_phrasing": False},
+            headers=cit,
+        )
+        assert t2.status_code == 200 and t2.json()["ticket_number"] is not None
+        t3 = client.post(
+            f"/api/v1/voice/sessions/{sid}/turn",
+            json={"transcript": "Yes", "use_llm_phrasing": False},
+            headers=cit,
+        )
+        assert t3.status_code == 200
+        assert "shall i register" not in t3.json()["response_text"].lower()
+        assert t3.json()["grievance"]["conversation_status"] == "registered"

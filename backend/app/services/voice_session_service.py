@@ -656,6 +656,7 @@ def process_turn(
     low = clean_text.lower().strip(" .!?")
     is_stop = any(p == low or p in low for p in _STOP_PHRASES)
     is_confirm = any(p == low or p in re.findall(r"[\w\u0900-\u097F]+", low) for p in _CONFIRM_PHRASES)
+    is_neg = any(p == low or p in re.findall(r"[\w\u0900-\u097F]+", low) for p in ("no", "nope", "cancel", "nah", "nahi", "नाही", "नहीं"))
 
     # Extract profile attributes progressively
     ctx.citizen_profile = extract_profile_from_text(clean_text, ctx.citizen_profile)
@@ -684,6 +685,21 @@ def process_turn(
         reply = _localized_reply(lang, "ended")
         sess.status = SessionState.COMPLETED.value
         sess.ended_at = datetime.utcnow()
+    elif g_state.conversation_status == "awaiting_confirmation" and is_neg:
+        g_state.conversation_status = "cancelled"
+        g_state.submission_status = "cancelled"
+        reply = {
+            "hi": "शिकायत पंजीकरण रद्द कर दिया गया है। क्या मैं आपकी कोई और सहायता कर सकता हूँ?",
+            "mr": "तक्रार नोंदणी रद्द केली आहे. मी तुम्हाला आणखी काही मदत करू शकतो का?",
+            "hinglish": "Complaint registration cancel kar diya gaya hai. Kya main aapki koi aur madad kar sakta hoon?",
+            "en": "Ticket creation has been cancelled. Is there anything else I can help you with?",
+        }.get(lang, "Ticket creation has been cancelled. Is there anything else I can help you with?")
+        sess.status = SessionState.LISTENING.value
+    elif g_state.submission_status == "submitted" and g_state.ticket_number and not has_scheme_intent:
+        # Never re-enter AWAITING_CONFIRMATION after a ticket has been created
+        g_state.conversation_status = "registered"
+        dept_name = DEPT_MAPPING.get(g_state.department, {}).get("name", g_state.department)
+        reply = _localized_reply(lang, "followup", ticket=g_state.ticket_number, dept=dept_name, status="SUBMITTED")
     elif g_state.conversation_status == "awaiting_confirmation" and is_confirm and not has_scheme_intent:
         router = SmartRouter(sarvam_api_key=os.getenv("SARVAM_API_KEY"), use_mock=True)
         routing_res = asyncio.run(
@@ -820,8 +836,8 @@ def process_turn(
                     )
                 )
 
-        # 2. Public Grievance Workflow (independent state)
-        if has_grievance_intent:
+        # 2. Public Grievance Workflow (independent state; never re-ask confirmation once submitted)
+        if has_grievance_intent and g_state.submission_status != "submitted":
             ctx.active_workflow = "mixed" if has_scheme_intent else "grievance"
             if "grievance" not in ctx.workflow_history:
                 ctx.workflow_history.append("grievance")

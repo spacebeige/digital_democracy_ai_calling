@@ -58,8 +58,13 @@ class ARIClient:
                 )
 
             async with self.http_session.get(f"{self.http_base}/asterisk/info") as resp:
+                if resp.status == 401:
+                    logger.error("[ARI] HTTP authentication failed (401 Unauthorized): verify ARI username/password against asterisk/ari.conf")
+                    await self.disconnect()
+                    return False
                 if resp.status != 200:
-                    logger.error(f"ARI HTTP endpoint failed: {resp.status}")
+                    logger.error(f"[ARI] HTTP endpoint failed: HTTP {resp.status}")
+                    await self.disconnect()
                     return False
                 logger.info("[ARI] HTTP authentication successful")
 
@@ -76,10 +81,26 @@ class ARIClient:
 
         except Exception as e:
             logger.error(f"Failed to connect to ARI: {e}")
-            if self.http_session:
-                await self.http_session.close()
-                self.http_session = None
+            await self.disconnect()
             return False
+
+    async def verify_auth(self) -> tuple[bool, str]:
+        """Startup diagnostic testing ARI HTTP authentication without leaking connectors."""
+        session = aiohttp.ClientSession(
+            auth=aiohttp.BasicAuth(self.username, self.password),
+            trust_env=False,
+        )
+        try:
+            async with session.get(f"{self.http_base}/asterisk/info") as resp:
+                if resp.status == 200:
+                    return True, "HTTP 200 OK"
+                if resp.status == 401:
+                    return False, "HTTP 401 Unauthorized (check ASTERISK_ARI_USERNAME / ASTERISK_ARI_PASSWORD)"
+                return False, f"HTTP {resp.status}"
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {exc}"
+        finally:
+            await session.close()
 
     async def disconnect(self):
         """Disconnect from ARI."""

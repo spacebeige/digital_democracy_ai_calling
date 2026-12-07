@@ -114,14 +114,17 @@ class OutboundCallService:
         if err:
             return OutboundCallResult(ok=False, status="FAILED", error=err)
 
-        if not await self.ari.connect():
-            return OutboundCallResult(ok=False, status="FAILED", error="Could not connect to Asterisk ARI")
+        auth_ok, auth_msg = await self.ari.verify_auth()
+        if not auth_ok:
+            return OutboundCallResult(ok=False, status="FAILED", error=f"ARI authentication/connectivity failed: {auth_msg}")
 
         db = SessionLocal()
         sess = None
         channel_id = f"awaaz-out-{uuid4().hex[:10]}"
         call_uuid = str(uuid4())
         try:
+            if not await self.ari.connect():
+                return OutboundCallResult(ok=False, status="FAILED", error="Could not connect to Asterisk ARI WebSocket")
             if not await self.ari.is_app_registered():
                 return OutboundCallResult(
                     ok=False,

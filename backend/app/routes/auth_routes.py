@@ -229,3 +229,67 @@ def bootstrap_admin(payload: BootstrapAdminRequest, request: Request) -> dict:
             db.rollback()
             raise HTTPException(status_code=403, detail="Bootstrap disabled: users already exist") from exc
     return {"id": admin.id, "username": admin.username, "role": admin.role}
+
+
+class GoogleAuthRequest(BaseModel):
+    id_token: str = Field(..., min_length=20)
+
+
+@router.post("/google", response_model=TokenResponse)
+def google_sign_in(payload: GoogleAuthRequest, request: Request) -> TokenResponse:
+    """Verify Google OAuth ID token (when GOOGLE_CLIENT_ID is configured) and issue a CITIZEN JWT."""
+    client_id = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+    if not client_id:
+        raise HTTPException(status_code=503, detail="Google sign-in is not configured (GOOGLE_CLIENT_ID missing)")
+
+    import httpx
+
+    try:
+        resp = httpx.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"id_token": payload.id_token},
+            timeout=5.0,
+        )
+        if resp.status_code != 200:
+            raise HTTPException(status_code=401, detail="Invalid Google ID token")
+        info = resp.json()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Google token verification unavailable: {exc}") from exc
+
+    if info.get("aud") != client_id or info.get("email_verified") not in {"true", True}:
+        raise HTTPException(status_code=401, detail="Google token audience or email verification failed")
+
+    email = str(info.get("email") or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=401, detail="Google token missing email")
+
+    db: Session = get_request_db(request)
+    user = db.query(User).filter(User.username == email).first()
+    if not user:
+        import secrets
+
+        user = User(
+            username=email,
+            hashed_password=hash_password(secrets.token_urlsafe(24)),
+            role=Role.CITIZEN.value,
+            is_active=True,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    elif not user.is_active:
+        raise HTTPException(status_code=401, detail="User account is deactivated")
+
+    token = create_access_token(subject=user.username, role=user.role)
+    record_audit_event(
+        db,
+        request_id=getattr(request.state, "request_id", None),
+        actor=user.username,
+        role=user.role,
+        action="AUTH_GOOGLE_LOGIN_SUCCESS",
+        resource="/auth/google",
+        status_code=200,
+    )
+    return TokenResponse(access_token=token, role=user.role, username=user.username)

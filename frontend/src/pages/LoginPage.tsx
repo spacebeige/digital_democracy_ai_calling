@@ -8,6 +8,7 @@ export function LoginPage() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
 
+  const [loginMode, setLoginMode] = useState<'user' | 'admin'>('user');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -26,7 +27,7 @@ export function LoginPage() {
   }, []);
 
   if (user) {
-    return <Navigate to={user.role === 'CITIZEN' ? '/grievances' : '/'} replace />;
+    return <Navigate to={user.role === 'CITIZEN' ? '/citizen' : '/'} replace />;
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -80,6 +81,34 @@ export function LoginPage() {
             {info}
           </div>
         )}
+
+        <div className="mb-4 grid grid-cols-2 rounded border border-slate-800 bg-slate-950 p-1 text-[11px] font-semibold">
+          <button
+            type="button"
+            onClick={() => {
+              setLoginMode('user');
+              setBootstrapMode(false);
+              setError(null);
+            }}
+            className={`rounded py-1.5 transition-colors ${
+              loginMode === 'user' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            User Login
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setLoginMode('admin');
+              setError(null);
+            }}
+            className={`rounded py-1.5 transition-colors ${
+              loginMode === 'admin' ? 'bg-slate-800 text-sky-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Admin Login
+          </button>
+        </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>

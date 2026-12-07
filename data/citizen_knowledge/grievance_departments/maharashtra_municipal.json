@@ -1,0 +1,14 @@
+{
+  "note": "Initial jurisdiction-specific routing suggestions; authoritative assignment depends on local municipal/state configuration.",
+  "jurisdiction": "Maharashtra / Municipal",
+  "mappings": {
+    "water_supply": {"department_code": "DEPT_WATER_001", "department_name": "Municipal Water Department"},
+    "electricity": {"department_code": "DEPT_ELEC_001", "department_name": "Electricity Distribution Department"},
+    "roads": {"department_code": "DEPT_ROADS_001", "department_name": "Public Works / Municipal Roads Department"},
+    "sanitation": {"department_code": "DEPT_SAN_001", "department_name": "Municipal Sanitation Department"},
+    "ration": {"department_code": "DEPT_FOOD_001", "department_name": "Food and Civil Supplies Department"},
+    "pensions": {"department_code": "DEPT_SOC_001", "department_name": "Social Justice / Social Welfare Department"},
+    "housing": {"department_code": "DEPT_HOUS_001", "department_name": "Housing Department"},
+    "agriculture": {"department_code": "DEPT_AGRI_001", "department_name": "Agriculture Department"}
+  }
+}

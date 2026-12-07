@@ -8,6 +8,7 @@ from app.middleware.db_middleware import DatabaseSessionMiddleware
 from app.middleware.observability_middleware import ObservabilityAndRateLimitMiddleware
 from app.routes.analysis_routes import router as analysis_router
 from app.routes.auth_routes import router as auth_router
+from app.routes.callback_routes import router as callback_router
 from app.routes.call_routes import router as call_router
 from app.routes.complaint_routes import router as complaint_router
 from app.routes.enhanced_grievance_routes import router as enhanced_router
@@ -129,6 +130,7 @@ app.include_router(ops_router)
 app.include_router(voice_session_router)
 app.include_router(scheme_router)
 app.include_router(voip_call_router)
+app.include_router(callback_router)
 
 QR_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/public/qr", StaticFiles(directory=str(QR_IMAGE_DIR)), name="qr_public")

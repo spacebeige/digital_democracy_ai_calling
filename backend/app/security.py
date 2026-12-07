@@ -31,6 +31,7 @@ from app.config import (
 class Role(str, Enum):
     ADMIN = "ADMIN"
     OPERATOR = "OPERATOR"
+    DEPARTMENT_OFFICER = "DEPARTMENT_OFFICER"
     ANALYST = "ANALYST"
     CITIZEN = "CITIZEN"
 

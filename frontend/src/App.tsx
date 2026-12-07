@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { Layout } from './components/Layout';
 import { ProtectedRoute } from './components/ProtectedRoute';
+import { CitizenPortalPage } from './pages/CitizenPortalPage';
 import { AdminPage } from './pages/AdminPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { CampaignsPage } from './pages/CampaignsPage';
@@ -25,7 +26,7 @@ const queryClient = new QueryClient({
 function HomeRedirect() {
   const { user } = useAuth();
   if (user?.role === 'CITIZEN') {
-    return <Navigate to="/grievances" replace />;
+    return <Navigate to="/citizen" replace />;
   }
   return <DashboardPage />;
 }
@@ -63,6 +64,16 @@ export function App() {
                 <ProtectedRoute roles={['ADMIN', 'OPERATOR', 'ANALYST']}>
                   <Layout>
                     <SmsOperationsPage />
+                  </Layout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/citizen"
+              element={
+                <ProtectedRoute roles={['ADMIN', 'OPERATOR', 'DEPARTMENT_OFFICER', 'ANALYST', 'CITIZEN']}>
+                  <Layout>
+                    <CitizenPortalPage />
                   </Layout>
                 </ProtectedRoute>
               }

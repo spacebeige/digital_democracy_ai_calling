@@ -287,6 +287,28 @@ class SchemeDocument(Base):
     scheme = relationship("SchemeRegistry", back_populates="documents")
 
 
+class CallbackRequest(Base):
+    __tablename__ = "callback_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    request_uuid = Column(String(64), unique=True, index=True, nullable=False)
+    idempotency_key = Column(String(128), unique=True, index=True, nullable=False)
+    citizen_id = Column(String(128), index=True, nullable=True)
+    destination = Column(String(64), nullable=False)
+    destination_type = Column(String(32), nullable=False, default="mobile_number")
+    preferred_language = Column(String(16), nullable=False, default="en")
+    reason = Column(Text, nullable=True)
+    preferred_time = Column(String(64), nullable=True)
+    consent_given = Column(Boolean, default=False, nullable=False)
+    status = Column(String(32), nullable=False, default="PENDING", index=True)
+    attempts = Column(Integer, default=0, nullable=False)
+    max_attempts = Column(Integer, default=3, nullable=False)
+    last_error = Column(Text, nullable=True)
+    session_id = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class CitizenProfile(Base):
     __tablename__ = "citizen_profiles"
 
