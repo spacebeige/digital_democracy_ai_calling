@@ -206,3 +206,111 @@ class TestDynamicMultiIntentConversations:
         assert r_pay.status_code == 200
         assert "SCHEME_PAYMENT_DELAY" in r_pay.json()["detected_intents"]
         assert r_pay.json()["ticket_number"] is None
+
+
+class TestSchemeGroundingFreshnessAndHallucinationGuard:
+    def test_source_grounded_retrieval_and_relevance_ranking(self):
+        from app.services.scheme_rag_service import (
+            _extract_mahadbt_section,
+            _strip_html,
+            retrieve_schemes,
+        )
+
+        sample_html = (
+            "<html><body>"
+            "<h3>Overview</h3><p>Merit scholarship for Maharashtra students.</p>"
+            "<h3>Benefits</h3><p>Tuition fee reimbursement.</p>"
+            "<h3>Eligibility</h3><p>Domicile of Maharashtra.</p>"
+            "<h3>Documents Required</h3><ul><li>Domicile Certificate</li><li>Income Certificate</li></ul>"
+            "</body></html>"
+        )
+        clean_txt = _strip_html(sample_html)
+        assert "Merit scholarship" in clean_txt
+        assert "Domicile of Maharashtra" in _extract_mahadbt_section(
+            clean_txt, "Eligibility", ("Renewal Policy", "Documents Required")
+        )
+
+        with SessionLocal() as db:
+            results = retrieve_schemes(db, query="girl scholarship Maharashtra", state="Maharashtra", limit=3)
+            assert len(results) >= 1
+            top = results[0]
+            assert top["official_source_url"].startswith("https://")
+            assert top["last_verified_at"]
+            assert top["version"] >= 1
+            assert "scholarship" in (top["official_name"] + " " + top["description"]).lower()
+
+    def test_scheme_freshness_excludes_expired_effective_until(self):
+        from datetime import datetime, timedelta
+        from app.models import SchemeDocument
+        from app.services.scheme_rag_service import compute_sparse_embedding, retrieve_schemes
+        import json
+
+        with SessionLocal() as db:
+            expired_id = f"test-expired-{uuid4().hex[:6]}"
+            row = SchemeRegistry(
+                scheme_id=expired_id,
+                official_name="Expired Test Scholarship",
+                administering_ministry="Test Ministry",
+                state="Maharashtra",
+                eligibility_criteria=json.dumps({"summary": "Test"}),
+                description="Expired test scheme for freshness validation",
+                benefits="Test benefit",
+                application_procedure="Online portal",
+                required_documents=json.dumps(["Aadhaar"]),
+                application_url="https://mahadbt.maharashtra.gov.in/",
+                official_source_url="https://mahadbt.maharashtra.gov.in/",
+                source_status="ACTIVE",
+                effective_until=datetime.utcnow() - timedelta(days=2),
+                version=1,
+            )
+            db.add(row)
+            db.flush()
+            doc = SchemeDocument(
+                scheme_id=expired_id,
+                chunk_index=0,
+                chunk_text="Expired Test Scholarship Maharashtra",
+                embedding_json=json.dumps(compute_sparse_embedding("Expired Test Scholarship Maharashtra")),
+                content_hash="abc123",
+                source_url="https://mahadbt.maharashtra.gov.in/",
+            )
+            db.add(doc)
+            db.commit()
+            try:
+                default_hits = retrieve_schemes(db, query="Expired Test Scholarship", state="Maharashtra", limit=5)
+                assert all(h["scheme_id"] != expired_id for h in default_hits)
+
+                with_outdated = retrieve_schemes(
+                    db, query="Expired Test Scholarship", state="Maharashtra", limit=5, include_outdated=True
+                )
+                assert any(h["scheme_id"] == expired_id for h in with_outdated)
+            finally:
+                db.delete(row)
+                db.commit()
+
+    def test_hallucination_resistant_response_for_unknown_scheme(self):
+        import os
+        from app.services.scheme_rag_service import retrieve_schemes
+
+        with SessionLocal() as db:
+            assert retrieve_schemes(db, query="Solar Unicorn Quantum Xyzzy 9999", state="Maharashtra") == []
+
+        hdrs = _auth(Role.CITIZEN, f"cit_ground_{uuid4().hex[:6]}")
+        sid = client.post("/api/v1/voice/sessions", json={"language": "en"}, headers=hdrs).json()["session_id"]
+
+        use_llm = bool(os.getenv("GROQ_API_KEY"))
+        resp = client.post(
+            f"/api/v1/voice/sessions/{sid}/turn",
+            json={
+                "transcript": "Tell me about Solar Unicorn Quantum Xyzzy 9999 scheme",
+                "use_llm_phrasing": use_llm,
+            },
+            headers=hdrs,
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert all("solar unicorn" not in (c.get("official_name") or "").lower() for c in data["scheme_candidates"])
+        reply_lower = data["response_text"].lower()
+        assert reply_lower
+        assert "solar unicorn" not in reply_lower or any(
+            kw in reply_lower for kw in ("not found", "couldn't find", "could not find", "no verified", "clarify", "specify")
+        )

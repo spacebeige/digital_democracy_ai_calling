@@ -1,7 +1,12 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
 const TOKEN_STORAGE_KEY = 'dd_ops_session_token';
+export const SESSION_EXPIRED_KEY = 'dd_ops_session_expired';
+
+export function getApiBaseUrl(): string {
+  return API_BASE_URL;
+}
 
 let memoryToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
@@ -57,6 +62,7 @@ apiClient.interceptors.response.use(
     const status = error.response?.status;
 
     if (status === 401 && !config?.url?.includes('/auth/login')) {
+      sessionStorage.setItem(SESSION_EXPIRED_KEY, '1');
       setAuthToken(null);
       if (onUnauthorizedCallback) {
         onUnauthorizedCallback();
@@ -71,10 +77,9 @@ apiClient.interceptors.response.use(
       return apiClient.request(config);
     }
 
-    const message =
-      error.response?.data?.detail ||
-      error.message ||
-      'Request failed';
+    const message = !error.response
+      ? `Cannot connect to backend API (${API_BASE_URL}). Verify the backend server is running.`
+      : error.response?.data?.detail || error.message || 'Request failed';
     return Promise.reject(new Error(message));
   }
 );

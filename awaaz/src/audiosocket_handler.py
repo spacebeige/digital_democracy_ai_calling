@@ -35,11 +35,17 @@ class AudioSocketHandler:
                 return
 
             # UUID is 16 bytes
-            channel_uuid = frame_data.hex()
+            channel_uuid = (
+                str(uuid_module.UUID(bytes=frame_data))
+                if len(frame_data) == 16
+                else frame_data.hex()
+            )
             logger.info(f"AudioSocket connected: {channel_uuid}")
 
-            # Get or create session
-            self.session = await self.sessions.get_by_channel(channel_uuid)
+            # Get or create session (prefer UUID bound in StasisStart)
+            self.session = await self.sessions.get_by_uuid(channel_uuid)
+            if not self.session:
+                self.session = await self.sessions.get_by_channel(channel_uuid)
             if not self.session:
                 self.session = await self.sessions.create(channel_uuid)
             

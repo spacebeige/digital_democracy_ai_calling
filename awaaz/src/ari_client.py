@@ -43,6 +43,7 @@ class ARIClient:
         self.http_session: Optional[aiohttp.ClientSession] = None
         self.running = False
         self.event_handlers: Dict[str, List[Callable]] = {}
+        self._playback_waiters: Dict[str, asyncio.Future] = {}
 
     async def connect(self) -> bool:
         """Connect to Asterisk ARI WebSocket."""
@@ -52,7 +53,8 @@ class ARIClient:
             # Test HTTP connection first
             if not self.http_session:
                 self.http_session = aiohttp.ClientSession(
-                    auth=aiohttp.BasicAuth(self.username, self.password)
+                    auth=aiohttp.BasicAuth(self.username, self.password),
+                    trust_env=False,
                 )
 
             async with self.http_session.get(f"{self.http_base}/asterisk/info") as resp:
@@ -61,8 +63,8 @@ class ARIClient:
                     return False
                 logger.info("ARI HTTP endpoint OK")
 
-            # Connect WebSocket
-            self.websocket = await websockets.connect(self.ws_url)
+            # Connect WebSocket (bypass HTTP proxy for localhost ARI)
+            self.websocket = await websockets.connect(self.ws_url, proxy=None)
             self.running = True
             logger.info("ARI WebSocket connected")
             return True
@@ -96,6 +98,10 @@ class ARIClient:
                 try:
                     event = json.loads(message)
                     event_type = event.get("type", "Unknown")
+                    if event_type == "PlaybackFinished":
+                        pb_id = (event.get("playback") or {}).get("id")
+                        if pb_id:
+                            self.notify_playback_finished(pb_id)
                     await handler(event_type, event)
                 except json.JSONDecodeError:
                     logger.warning(f"Failed to parse ARI event: {message}")
@@ -165,3 +171,88 @@ class ARIClient:
             data={"variable": var_name, "value": var_value},
         )
         return resp.get("status", 500) < 400
+
+    def notify_playback_finished(self, playback_id: str) -> None:
+        """Resolve any waiter awaiting PlaybackFinished for playback_id."""
+        fut = self._playback_waiters.pop(playback_id, None)
+        if fut and not fut.done():
+            fut.set_result(True)
+
+    async def wait_for_playback(self, playback_id: str, timeout: float = 30.0) -> bool:
+        """Wait for ARI PlaybackFinished event for the given playback_id."""
+        if not playback_id:
+            return False
+        loop = asyncio.get_running_loop()
+        fut = self._playback_waiters.get(playback_id)
+        if fut is None:
+            fut = loop.create_future()
+            self._playback_waiters[playback_id] = fut
+        try:
+            await asyncio.wait_for(fut, timeout=timeout)
+            return True
+        except asyncio.TimeoutError:
+            self._playback_waiters.pop(playback_id, None)
+            logger.warning(f"Timed out waiting for PlaybackFinished on {playback_id}")
+            return False
+
+    async def create_bridge(self, bridge_type: str = "mixing") -> Optional[str]:
+        """Create an Asterisk ARI bridge."""
+        resp = await self.send_command("POST", "bridges", data={"type": bridge_type})
+        return resp.get("id")
+
+    async def add_channel_to_bridge(self, bridge_id: str, channel_id: str) -> bool:
+        """Add a channel to an existing ARI bridge."""
+        resp = await self.send_command(
+            "POST",
+            f"bridges/{bridge_id}/addChannel",
+            data={"channel": channel_id},
+        )
+        return resp.get("status", 500) < 400
+
+    async def destroy_bridge(self, bridge_id: str) -> bool:
+        """Destroy an ARI bridge."""
+        resp = await self.send_command("DELETE", f"bridges/{bridge_id}")
+        status = resp.get("status", 500)
+        return status < 400 or status == 404
+
+    async def create_external_media(
+        self,
+        external_host: str,
+        fmt: str = "slin16",
+        encapsulation: str = "audiosocket",
+        transport: str = "tcp",
+        data: Optional[str] = None,
+    ) -> Optional[str]:
+        """Create an ExternalMedia AudioSocket channel in Stasis."""
+        payload: Dict[str, Any] = {
+            "app": self.stasis_app,
+            "external_host": external_host,
+            "format": fmt,
+            "encapsulation": encapsulation,
+            "transport": transport,
+        }
+        if data:
+            payload["data"] = data
+        resp = await self.send_command("POST", "channels/externalMedia", data=payload)
+        return resp.get("id")
+
+    async def originate_local_sip_call(
+        self,
+        extension: str,
+        caller_id: str = "AWAAZ <3000>",
+        variables: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Originate a local PJSIP call to a Zoiper extension (1001, 1002, or 1003) into Stasis."""
+        if extension not in {"1001", "1002", "1003"}:
+            return {"status": 400, "error": "Only local PJSIP extensions 1001, 1002, and 1003 are permitted"}
+        payload: Dict[str, Any] = {
+            "endpoint": f"PJSIP/{extension}",
+            "app": self.stasis_app,
+            "appArgs": "outbound",
+            "callerId": caller_id,
+            "timeout": 30,
+        }
+        if variables:
+            payload["variables"] = variables
+        logger.info(f"Originating local PJSIP call to PJSIP/{extension} in Stasis({self.stasis_app})")
+        return await self.send_command("POST", "channels", data=payload)

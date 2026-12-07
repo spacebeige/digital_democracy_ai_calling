@@ -54,6 +54,7 @@ class SessionStore:
     def __init__(self):
         self._sessions: Dict[str, AWAAZSession] = {}
         self._by_channel: Dict[str, str] = {}  # channel_id -> session_id
+        self._by_uuid: Dict[str, str] = {}     # call_uuid / hex -> session_id
         self._lock = asyncio.Lock()
 
     async def create(self, channel_id: str) -> AWAAZSession:
@@ -74,6 +75,22 @@ class SessionStore:
         async with self._lock:
             session_id = self._by_channel.get(channel_id)
             return self._sessions.get(session_id) if session_id else None
+
+    async def bind_uuid(self, session_id: str, call_uuid: str) -> None:
+        """Bind a call UUID (both hyphenated and hex) to an existing session."""
+        if not call_uuid:
+            return
+        async with self._lock:
+            self._by_uuid[call_uuid] = session_id
+            self._by_uuid[call_uuid.replace("-", "")] = session_id
+
+    async def get_by_uuid(self, call_uuid: str) -> Optional[AWAAZSession]:
+        """Get session by call UUID or hex."""
+        if not call_uuid:
+            return None
+        async with self._lock:
+            sid = self._by_uuid.get(call_uuid) or self._by_uuid.get(call_uuid.replace("-", ""))
+            return self._sessions.get(sid) if sid else None
 
     async def update(self, session_id: str, **kwargs) -> None:
         """Update session fields."""
@@ -97,6 +114,8 @@ class SessionStore:
             session = self._sessions.pop(session_id, None)
             if session and session.channel_id in self._by_channel:
                 del self._by_channel[session.channel_id]
+            for k in [k for k, v in self._by_uuid.items() if v == session_id]:
+                del self._by_uuid[k]
             return session
 
     async def get_all_active(self) -> List[AWAAZSession]:

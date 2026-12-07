@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Mic, PhoneCall, Play, Send, Square, Ticket } from 'lucide-react';
+import { Mic, PhoneCall, PhoneForwarded, PhoneOff, Play, Radio, Send, Square, Ticket } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type { ComplaintRecord, PaginatedResponse } from '../types/api';
 
@@ -49,6 +49,77 @@ export function VoiceOperationsPage() {
   const [routeResult, setRouteResult] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<string | null>(null);
   const [toolError, setToolError] = useState<string | null>(null);
+
+  // Local Asterisk & Zoiper VoIP Telemetry + Outbound State
+  const [outboundExt, setOutboundExt] = useState('1002');
+  const [outboundMode, setOutboundMode] = useState('multilingual_assistant');
+  const [outboundContext, setOutboundContext] = useState('');
+  const [voipErr, setVoipErr] = useState<string | null>(null);
+  const [originating, setOriginating] = useState(false);
+
+  const { data: voipStatus } = useQuery<{
+    asterisk_reachable: boolean;
+    ari_connected: boolean;
+    asterisk_version?: string;
+    registered_extensions: Array<{ extension: string; technology: string; state: string }>;
+  }>({
+    queryKey: ['voip-status'],
+    queryFn: async () => (await apiClient.get('/api/v1/calls/status')).data,
+    refetchInterval: 4000,
+  });
+
+  const { data: voipCalls } = useQuery<{
+    total: number;
+    items: Array<{
+      call_id: string;
+      channel_id: string;
+      session_id: string;
+      caller_extension: string;
+      destination_extension: string;
+      direction: string;
+      state: string;
+      duration_seconds: number;
+      language?: string;
+      workflow?: string;
+      department?: string | null;
+      ticket_number?: string | null;
+    }>;
+  }>({
+    queryKey: ['voip-active-calls'],
+    queryFn: async () => (await apiClient.get('/api/v1/calls/active')).data,
+    refetchInterval: 3000,
+  });
+
+  const handleOriginateCall = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVoipErr(null);
+    setOriginating(true);
+    try {
+      await apiClient.post('/api/v1/calls/originate', {
+        destination_extension: outboundExt,
+        conversation_mode: outboundMode,
+        initial_context: outboundContext.trim() || null,
+      });
+      setOutboundContext('');
+      qc.invalidateQueries({ queryKey: ['voip-active-calls'] });
+      qc.invalidateQueries({ queryKey: ['voip-status'] });
+    } catch (err) {
+      setVoipErr(err instanceof Error ? err.message : 'Outbound originate failed');
+    } finally {
+      setOriginating(false);
+    }
+  };
+
+  const handleHangupVoip = async (callId: string) => {
+    setVoipErr(null);
+    try {
+      await apiClient.post(`/api/v1/calls/${callId}/hangup`);
+      qc.invalidateQueries({ queryKey: ['voip-active-calls'] });
+      qc.invalidateQueries({ queryKey: ['voip-status'] });
+    } catch (err) {
+      setVoipErr(err instanceof Error ? err.message : 'Hangup failed');
+    }
+  };
 
   const handleStartSession = async () => {
     setSessionErr(null);
@@ -141,6 +212,128 @@ export function VoiceOperationsPage() {
 
   return (
     <div className="space-y-6">
+      {/* Asterisk + Zoiper Local VoIP Telemetry & Outbound Calling */}
+      <div className="rounded border border-slate-800 bg-slate-900 p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-200">
+            <Radio className="w-4 h-4 text-emerald-400" />
+            Local VoIP Telephony (Asterisk PJSIP + ARI + Zoiper)
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <span className="rounded bg-slate-950 border border-slate-800 px-2.5 py-1 text-slate-300">
+              ASTERISK:{' '}
+              <strong className={voipStatus?.asterisk_reachable ? 'text-emerald-400' : 'text-red-400'}>
+                {voipStatus?.asterisk_reachable ? `ONLINE (${voipStatus.asterisk_version || 'ARI'})` : 'OFFLINE'}
+              </strong>
+            </span>
+            <span className="rounded bg-slate-950 border border-slate-800 px-2.5 py-1 text-slate-300">
+              ARI:{' '}
+              <strong className={voipStatus?.ari_connected ? 'text-emerald-400' : 'text-amber-400'}>
+                {voipStatus?.ari_connected ? 'CONNECTED' : 'DISCONNECTED'}
+              </strong>
+            </span>
+            {(voipStatus?.registered_extensions || []).map((ext) => (
+              <span
+                key={ext.extension}
+                className="rounded bg-slate-950 border border-slate-800 px-2 py-1 text-slate-300"
+              >
+                EXT {ext.extension}:{' '}
+                <strong className={ext.state === 'online' ? 'text-emerald-400' : 'text-slate-500'}>
+                  {ext.state.toUpperCase()}
+                </strong>
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <form onSubmit={handleOriginateCall} className="flex flex-wrap items-center gap-2 text-xs">
+          <select
+            value={outboundExt}
+            onChange={(e) => setOutboundExt(e.target.value)}
+            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100 font-mono"
+          >
+            <option value="1002">Zoiper Android (1002)</option>
+            <option value="1001">Zoiper MacBook (1001)</option>
+            <option value="1003">Test Endpoint (1003)</option>
+          </select>
+          <select
+            value={outboundMode}
+            onChange={(e) => setOutboundMode(e.target.value)}
+            className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+          >
+            <option value="multilingual_assistant">Multilingual Assistant</option>
+            <option value="grievance_followup">Grievance Follow-up</option>
+            <option value="scheme_outreach">Scheme Outreach</option>
+          </select>
+          <input
+            type="text"
+            value={outboundContext}
+            onChange={(e) => setOutboundContext(e.target.value)}
+            placeholder="Optional initial context..."
+            className="flex-1 min-w-[200px] rounded border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+          />
+          <button
+            type="submit"
+            disabled={originating}
+            className="inline-flex items-center gap-1.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3 py-1.5 font-medium text-white"
+          >
+            <PhoneForwarded className="w-3.5 h-3.5" />
+            {originating ? 'Originating...' : 'Originate Call'}
+          </button>
+        </form>
+
+        {voipErr && <div className="text-xs text-red-400">{voipErr}</div>}
+
+        {(voipCalls?.items || []).length > 0 && (
+          <div className="overflow-x-auto rounded border border-slate-800">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-950 text-slate-400 font-mono uppercase text-[10px]">
+                <tr>
+                  <th className="px-3 py-2">Direction</th>
+                  <th className="px-3 py-2">Ext</th>
+                  <th className="px-3 py-2">State</th>
+                  <th className="px-3 py-2">Duration</th>
+                  <th className="px-3 py-2">Lang</th>
+                  <th className="px-3 py-2">Workflow / Dept</th>
+                  <th className="px-3 py-2">Ticket</th>
+                  <th className="px-3 py-2">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800 text-slate-200">
+                {voipCalls!.items.map((c) => (
+                  <tr key={c.call_id}>
+                    <td className="px-3 py-2 font-mono uppercase">{c.direction}</td>
+                    <td className="px-3 py-2 font-mono">
+                      {c.caller_extension} → {c.destination_extension}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-sky-300">{c.state}</td>
+                    <td className="px-3 py-2 font-mono">{c.duration_seconds}s</td>
+                    <td className="px-3 py-2 font-mono">{c.language || 'en'}</td>
+                    <td className="px-3 py-2">
+                      {c.workflow || 'general'}
+                      {c.department ? ` · ${c.department}` : ''}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-emerald-300">{c.ticket_number || '—'}</td>
+                    <td className="px-3 py-2">
+                      {!['COMPLETED', 'FAILED', 'CANCELLED', 'NO_ANSWER', 'BUSY'].includes(c.state) && (
+                        <button
+                          type="button"
+                          onClick={() => handleHangupVoip(c.call_id)}
+                          className="inline-flex items-center gap-1 rounded bg-red-600/80 hover:bg-red-500 px-2 py-1 text-[11px] text-white"
+                        >
+                          <PhoneOff className="w-3 h-3" />
+                          Hangup
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Live Session-Based Grievance Console */}
       <div className="rounded border border-slate-800 bg-slate-900 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

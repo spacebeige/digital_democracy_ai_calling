@@ -177,7 +177,8 @@ _SCHEME_KWS = (
 )
 
 _GRIEVANCE_KWS = (
-    "no water", "water supply", "interrupted", "broken", "leak", "pothole", "garbage", "drain", "drainage",
+    "no water", "haven't received water", "water supply", "water problem", "water issue",
+    "interrupted", "broken", "leak", "pothole", "garbage", "drain", "drainage",
     "sewage", "electricity", "power cut", "outage", "streetlight", "complaint", "grievance",
     "नहीं आ", "नहीं है", "टूट", "कचरा", "गंदगी", "उचलला जात नाही", "पाणी येत नाही", "नाही", "खड्डे",
 )

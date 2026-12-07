@@ -83,9 +83,11 @@ class PlaybackManager:
             playback_id = await ari_client.play_sound(session.channel_id, sound_file)
 
             if playback_id:
-                # Calculate sleep duration based on audio bytes
                 duration_sec = len(ulaw_audio) / 8000.0
-                await asyncio.sleep(duration_sec + 0.5)
+                await ari_client.wait_for_playback(
+                    playback_id,
+                    timeout=max(duration_sec + 5.0, 10.0),
+                )
                 logger.info(f"Playback complete for {session.session_id}")
                 return playback_id
             else:

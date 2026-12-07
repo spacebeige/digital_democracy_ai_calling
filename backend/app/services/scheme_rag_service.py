@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime
 import hashlib
+import html as html_lib
 import json
 import logging
 import math
 import re
 from typing import Any, Optional
+from urllib.parse import urljoin
 
 import httpx
 from sqlalchemy.exc import IntegrityError
@@ -485,8 +487,128 @@ def seed_official_sources_and_schemes(db: Session) -> dict[str, int]:
     return {"sources_added": sources_added, "schemes_added": schemes_added}
 
 
+def _strip_html(raw_html: str) -> str:
+    body = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw_html or "", flags=re.I | re.S)
+    txt = html_lib.unescape(re.sub(r"<[^>]+>", " ", body))
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _extract_mahadbt_section(text: str, start_kw: str, end_kws: tuple[str, ...]) -> str:
+    idx = text.rfind(start_kw)
+    if idx == -1:
+        return ""
+    sub = text[idx + len(start_kw):].strip()
+    end_pos = len(sub)
+    for ek in end_kws:
+        p = sub.find(ek)
+        if 0 < p < end_pos:
+            end_pos = p
+    return sub[:end_pos].strip(" •:-")
+
+
+def _ingest_mahadbt_catalog(db: Session, base_url: str, raw_html: str, *, max_items: int = 8, timeout_s: float = 10.0) -> int:
+    """Parse real MahaDBT scheme links and ingest official scheme detail pages."""
+    links = re.findall(r'<a[^>]+href=["\'](/SchemeData/SchemeData\?str=[^"\']+)["\'][^>]*>(.*?)</a>', raw_html, re.I | re.S)
+    ingested = 0
+    seen_urls: set[str] = set()
+    now = datetime.utcnow()
+
+    for rel_href, raw_title in links:
+        if ingested >= max_items:
+            break
+        full_url = urljoin(base_url, html_lib.unescape(rel_href))
+        if full_url in seen_urls:
+            continue
+        seen_urls.add(full_url)
+        title = re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", " ", raw_title))).strip()
+        if len(title) < 6:
+            continue
+
+        try:
+            detail_resp = httpx.get(full_url, timeout=timeout_s, follow_redirects=True)
+            if detail_resp.status_code != 200:
+                continue
+            clean_txt = _strip_html(detail_resp.text)
+            overview = _extract_mahadbt_section(clean_txt, "Overview", ("Benefits", "Eligibility", "Documents Required"))
+            benefits = _extract_mahadbt_section(clean_txt, "Benefits", ("Eligibility", "Renewal Policy", "Documents Required"))
+            eligibility_txt = _extract_mahadbt_section(clean_txt, "Eligibility", ("Renewal Policy", "Documents Required", "Login to apply"))
+            docs_txt = _extract_mahadbt_section(clean_txt, "Documents Required", ("Login to apply", "Related Documents"))
+
+            if not (overview or benefits):
+                continue
+
+            slug = "mahadbt-" + re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60]
+            doc_list = [d.strip(" .") for d in docs_txt.split("•") if d.strip(" .")] if docs_txt else ["Aadhaar Card", "Domicile Certificate", "Income Certificate"]
+
+            existing = db.query(SchemeRegistry).filter(SchemeRegistry.scheme_id == slug).first()
+            new_hash = hashlib.sha256(f"{title}|{overview}|{benefits}|{eligibility_txt}|{docs_txt}".encode("utf-8")).hexdigest()
+
+            if existing:
+                old_doc = db.query(SchemeDocument).filter(SchemeDocument.scheme_id == slug).first()
+                if old_doc and old_doc.content_hash == new_hash:
+                    existing.last_verified_at = now
+                    continue
+                existing.version += 1
+                existing.description = overview or title
+                existing.benefits = benefits or overview
+                existing.eligibility_criteria = json.dumps({"summary": eligibility_txt or overview, "state": "Maharashtra"}, ensure_ascii=False)
+                existing.required_documents = json.dumps(doc_list, ensure_ascii=False)
+                existing.last_verified_at = now
+                existing.source_status = "ACTIVE"
+                row = existing
+            else:
+                row = SchemeRegistry(
+                    scheme_id=slug,
+                    official_name=title,
+                    alternate_names=json.dumps([title, "MahaDBT"], ensure_ascii=False),
+                    description=overview or title,
+                    administering_ministry="Government of Maharashtra",
+                    department="MahaDBT Direct Benefit Transfer",
+                    government_level="state",
+                    state="Maharashtra",
+                    district_scope="all_districts",
+                    beneficiary_categories=json.dumps(["Maharashtra_resident", "student"], ensure_ascii=False),
+                    eligibility_criteria=json.dumps({"summary": eligibility_txt or overview, "state": "Maharashtra"}, ensure_ascii=False),
+                    income_requirements="As per Maharashtra MahaDBT scheme guidelines",
+                    age_requirements="As per scheme norms",
+                    gender_requirements="All",
+                    education_requirements="Post-Matric / as specified",
+                    occupation_requirements="student",
+                    benefits=benefits or overview,
+                    benefit_amount=None,
+                    application_procedure="Apply online via mahadbt.maharashtra.gov.in with Aadhaar-seeded bank account.",
+                    required_documents=json.dumps(doc_list, ensure_ascii=False),
+                    application_url="https://mahadbt.maharashtra.gov.in/",
+                    official_source_url=full_url,
+                    source_type="mahadbt",
+                    last_verified_at=now,
+                    source_status="ACTIVE",
+                    version=1,
+                )
+                db.add(row)
+                db.flush()
+
+            db.query(SchemeDocument).filter(SchemeDocument.scheme_id == slug).delete()
+            for idx, chunk in enumerate(_chunk_scheme(row)):
+                db.add(
+                    SchemeDocument(
+                        scheme_id=row.scheme_id,
+                        chunk_index=idx,
+                        chunk_text=chunk,
+                        content_hash=new_hash,
+                        embedding_json=json.dumps(compute_sparse_embedding(chunk), ensure_ascii=False),
+                        source_url=full_url,
+                        version=row.version,
+                    )
+                )
+            ingested += 1
+        except Exception as exc:
+            logger.warning("Failed to ingest MahaDBT scheme %s: %s", full_url, exc)
+    return ingested
+
+
 def sync_official_sources(db: Session, *, timeout_s: float = 10.0) -> list[dict[str, Any]]:
-    """Perform permitted HTTP GET checks against enabled official sources, tracking hash & freshness."""
+    """Perform permitted HTTP GET ingestion against enabled official sources, tracking hash & freshness."""
     seed_official_sources_and_schemes(db)
     sources = db.query(SchemeSourceRegistry).filter(SchemeSourceRegistry.enabled.is_(True)).all()
     results: list[dict[str, Any]] = []
@@ -497,6 +619,10 @@ def sync_official_sources(db: Session, *, timeout_s: float = 10.0) -> list[dict[
             resp = httpx.get(src.source_url, timeout=timeout_s, follow_redirects=True)
             body_hash = hashlib.sha256(resp.text.encode("utf-8", errors="ignore")).hexdigest()
             changed = src.content_hash != body_hash
+            ingested_count = 0
+            if resp.status_code == 200 and src.source_type == "mahadbt":
+                ingested_count = _ingest_mahadbt_catalog(db, src.source_url, resp.text, max_items=6, timeout_s=timeout_s)
+
             src.last_synced_at = now
             src.content_hash = body_hash
             src.last_status = "SYNCED" if resp.status_code == 200 else f"HTTP_{resp.status_code}"
@@ -507,6 +633,7 @@ def sync_official_sources(db: Session, *, timeout_s: float = 10.0) -> list[dict[
                     "source_url": src.source_url,
                     "status": src.last_status,
                     "changed": changed,
+                    "ingested_schemes": ingested_count,
                     "synced_at": now.isoformat(),
                 }
             )
@@ -540,8 +667,12 @@ def retrieve_schemes(
     query_tokens = set(query_vec.keys())
 
     scheme_query = db.query(SchemeRegistry)
+    now = datetime.utcnow()
     if not include_outdated:
-        scheme_query = scheme_query.filter(SchemeRegistry.source_status == "ACTIVE")
+        scheme_query = scheme_query.filter(
+            SchemeRegistry.source_status == "ACTIVE",
+            (SchemeRegistry.effective_until.is_(None)) | (SchemeRegistry.effective_until > now),
+        )
     schemes = {s.scheme_id: s for s in scheme_query.all()}
 
     docs = db.query(SchemeDocument).filter(SchemeDocument.scheme_id.in_(list(schemes.keys()))).all() if schemes else []
@@ -560,6 +691,8 @@ def retrieve_schemes(
     ranked: list[tuple[float, SchemeRegistry]] = []
     for sid, scheme in schemes.items():
         score = best_scores.get(sid, 0.0)
+        if score <= 0.05:
+            continue
         if state and scheme.state and scheme.state.lower() == state.lower():
             score += 0.12
         elif scheme.government_level == "central":
