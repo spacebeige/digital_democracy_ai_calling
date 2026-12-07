@@ -10,7 +10,7 @@
    ```
 3. Update `CHANGELOG.md` with release highlights and verify `.env.example` templates.
 4. Open a Pull Request from `implementationv5` → `main`.
-5. Confirm all GitHub Actions CI checks pass and conversations are resolved.
+5. Confirm local `./scripts/git/release_readiness.sh` passed and PR conversations are resolved.
 6. Merge via **Merge Commit** (not squash) so `main` and `implementationv5` share a clean merge base.
 7. Tag the release on `main` (e.g., `git tag v5.2.0 && git push origin v5.2.0`).
 
