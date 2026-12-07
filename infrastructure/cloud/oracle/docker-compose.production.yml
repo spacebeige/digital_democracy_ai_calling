@@ -16,6 +16,11 @@ services:
       - ../../../asterisk/ari.conf:/etc/asterisk/ari.conf:ro
       - ../../../asterisk/rtp.conf:/etc/asterisk/rtp.conf:ro
       - ../../../awaaz/media:/var/lib/asterisk/sounds/ai-generated
+    healthcheck:
+      test: ["CMD-SHELL", "asterisk -rx 'core show uptime' >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     networks:
       - awaaz_internal
 
@@ -26,11 +31,17 @@ services:
     container_name: awaaz-backend
     restart: unless-stopped
     env_file:
-      - ../../../.env
+      - /opt/awaaz/.env.production
     expose:
       - "8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
-      - asterisk
+      asterisk:
+        condition: service_healthy
     networks:
       - awaaz_internal
 
@@ -42,7 +53,7 @@ services:
     command: ["python3", "-u", "awaaz/live_conversation.py", "--sip"]
     restart: unless-stopped
     env_file:
-      - ../../../.env
+      - /opt/awaaz/.env.production
     environment:
       - ASTERISK_HOST=asterisk
       - ASTERISK_ARI_PORT=8088
@@ -51,9 +62,16 @@ services:
       - "8090"
     volumes:
       - ../../../awaaz/media:/app/awaaz/media
+    healthcheck:
+      test: ["CMD-SHELL", "python3 awaaz/live_conversation.py --status >/dev/null 2>&1"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
     depends_on:
-      - asterisk
-      - backend
+      asterisk:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
     networks:
       - awaaz_internal
 
@@ -68,9 +86,16 @@ services:
       - ./nginx/awaaz.conf:/etc/nginx/conf.d/default.conf:ro
       - ../../../frontend/dist:/usr/share/nginx/html:ro
       - /etc/letsencrypt:/etc/letsencrypt:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/health >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
     depends_on:
-      - backend
-      - asterisk
+      backend:
+        condition: service_healthy
+      asterisk:
+        condition: service_healthy
     networks:
       - awaaz_internal
 

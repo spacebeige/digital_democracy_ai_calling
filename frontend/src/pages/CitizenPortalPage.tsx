@@ -51,6 +51,7 @@ export function CitizenPortalPage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [detectedLang, setDetectedLang] = useState('en');
   const [durationSec, setDurationSec] = useState(0);
+  const [dialNumber, setDialNumber] = useState('3000');
   const [utteranceInput, setUtteranceInput] = useState('');
   const [turns, setTurns] = useState<TurnItem[]>([]);
   const [congestionError, setCongestionError] = useState<string | null>(null);
@@ -95,12 +96,14 @@ export function CitizenPortalPage() {
     return () => window.clearInterval(id);
   }, [callActive, webrtc.status]);
 
-  const handleStartCall = async () => {
+  const handleStartCall = async (targetOverride?: string) => {
+    const target = (typeof targetOverride === 'string' ? targetOverride : dialNumber).trim() || '3000';
+    setDialNumber(target);
     setCongestionError(null);
     setTicketInfo(null);
     setDurationSec(0);
-    // Start SIP.js WebRTC call to Asterisk (:8088/ws -> 3000) AND open transcript session
-    webrtc.startWebRTCCall().catch(() => {});
+    // Start SIP.js WebRTC call to Asterisk (:8088/ws -> target) AND open transcript session
+    webrtc.startWebRTCCall(target).catch(() => {});
     try {
       const createRes = await apiClient.post('/api/v1/voice/sessions', {
         language: 'en',
@@ -241,7 +244,7 @@ export function CitizenPortalPage() {
         <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
           <button
             type="button"
-            onClick={handleStartCall}
+            onClick={() => handleStartCall()}
             className="flex items-center justify-between px-5 py-4 awaaz-control text-left transition-opacity hover:opacity-95"
             style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}
           >
@@ -283,7 +286,7 @@ export function CitizenPortalPage() {
           </div>
           <button
             type="button"
-            onClick={handleStartCall}
+            onClick={() => handleStartCall()}
             className="px-3.5 py-2 awaaz-control font-semibold"
             style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}
           >
@@ -306,12 +309,70 @@ export function CitizenPortalPage() {
                 WEBRTC: {webrtc.status}
               </span>
               <span className="px-2.5 py-1 rounded-full" style={{ backgroundColor: 'var(--secondary)' }}>
-                LANG: {detectedLang}
+                MIC: {webrtc.micPermission}
               </span>
               <span className="px-2.5 py-1 rounded-full" style={{ backgroundColor: 'var(--secondary)' }}>
-                {durationSec}s
+                AUDIO: {webrtc.audioStatus}
+              </span>
+              <span className="px-2.5 py-1 rounded-full" style={{ backgroundColor: 'var(--secondary)' }}>
+                LANG: {detectedLang}
+              </span>
+              <span className="px-2.5 py-1 rounded-full tabular-nums" style={{ backgroundColor: 'var(--secondary)' }}>
+                {String(Math.floor(durationSec / 60)).padStart(2, '0')}:{String(durationSec % 60).padStart(2, '0')}
               </span>
             </div>
+          </div>
+
+          {/* Browser Telephone Dialer Controls */}
+          <div
+            className="flex flex-wrap items-center gap-2 p-3 awaaz-control"
+            style={{ backgroundColor: 'var(--surface-elevated)', border: '1px solid var(--border)' }}
+          >
+            <input
+              type="text"
+              aria-label="Dial extension or number"
+              value={dialNumber}
+              onChange={(e) => setDialNumber(e.target.value)}
+              placeholder="3000 (AI) or 2000 (Echo)"
+              className="flex-1 min-w-[160px] awaaz-control px-3 py-2 text-sm font-mono focus:outline-none"
+              style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
+            />
+            <button
+              type="button"
+              onClick={() => handleStartCall('3000')}
+              className="px-2.5 py-2 awaaz-control text-xs font-mono font-semibold"
+              style={{ backgroundColor: 'var(--secondary)', color: 'var(--secondary-fg)' }}
+            >
+              3000 AI
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStartCall('2000')}
+              className="px-2.5 py-2 awaaz-control text-xs font-mono font-semibold"
+              style={{ backgroundColor: 'var(--secondary)', color: 'var(--secondary-fg)' }}
+            >
+              2000 Echo
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStartCall()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 awaaz-control text-xs font-bold uppercase tracking-wider"
+              style={{ backgroundColor: 'var(--primary)', color: 'var(--primary-fg)' }}
+            >
+              <PhoneCall className="w-3.5 h-3.5" />
+              Dial
+            </button>
+            {webrtc.status === 'ERROR' && (
+              <button
+                type="button"
+                onClick={() => webrtc.reconnect()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 awaaz-control text-xs font-semibold"
+                style={{ backgroundColor: 'var(--secondary)', color: 'var(--warning)' }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Reconnect
+              </button>
+            )}
           </div>
 
           {webrtc.error && (

@@ -38,6 +38,8 @@ def main() -> int:
     parser.add_argument("--campaign-ref", default=None)
     parser.add_argument("--metadata", default=None, help="Optional JSON file path or JSON string")
     parser.add_argument("--caller-id", default="AWAAZ <3000>")
+    parser.add_argument("--idempotency-key", default=None, help="Optional idempotency key to prevent duplicate calls")
+    parser.add_argument("--consent", action="store_true", help="Confirm citizen consent (required for --mobile)")
     parser.add_argument("--no-wait", action="store_true", help="Return immediately after RINGING")
     args = parser.parse_args()
 
@@ -49,6 +51,8 @@ def main() -> int:
         citizen_name=args.citizen_name,
         initial_context=args.context,
         campaign_ref=args.campaign_ref,
+        idempotency_key=args.idempotency_key,
+        consent_given=True if args.ext else bool(args.consent),
         metadata=_load_metadata(args.metadata),
     )
 

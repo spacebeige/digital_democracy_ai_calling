@@ -40,6 +40,8 @@ class OutboundCallRequest:
     citizen_name: Optional[str] = None
     initial_context: Optional[str] = None
     campaign_ref: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    consent_given: bool = True
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -62,6 +64,8 @@ def validate_outbound_destination(req: OutboundCallRequest) -> Optional[str]:
         return None
 
     if req.destination_type == "mobile_number":
+        if not req.consent_given:
+            return "Explicit consent is required before originating an outbound call to a mobile number."
         if not re.match(r"^\+[1-9]\d{9,14}$", dest):
             return f"Invalid E.164 mobile number '{dest}'. Expected format: +91XXXXXXXXXX"
         sip_trunk = os.getenv("OUTBOUND_SIP_TRUNK", "").strip()
@@ -78,6 +82,8 @@ def validate_outbound_destination(req: OutboundCallRequest) -> Optional[str]:
 
 class OutboundCallService:
     """Originates and tracks outbound calls using existing ARI & NeonDB VoiceSession."""
+
+    _idempotency_cache: dict[str, OutboundCallResult] = {}
 
     def __init__(self) -> None:
         Base.metadata.create_all(bind=engine)
@@ -110,6 +116,9 @@ class OutboundCallService:
         wait_for_answer: bool = True,
         timeout_s: int = 35,
     ) -> OutboundCallResult:
+        if req.idempotency_key and req.idempotency_key in self._idempotency_cache:
+            return self._idempotency_cache[req.idempotency_key]
+
         err = validate_outbound_destination(req)
         if err:
             return OutboundCallResult(ok=False, status="FAILED", error=err)
@@ -192,6 +201,8 @@ class OutboundCallService:
                 "channelId": channel_id,
                 "timeout": 30,
                 "variables": {
+                    "AWAAZ_CALL_ID": channel_id,
+                    "AWAAZ_SESSION_ID": sess.id,
                     "AWAAZ_DB_SESSION_ID": sess.id,
                     "AWAAZ_CALL_UUID": call_uuid,
                     "AWAAZ_CALL_MODE": req.mode,
@@ -213,16 +224,60 @@ class OutboundCallService:
                 )
 
             if not wait_for_answer:
-                return OutboundCallResult(
+                res = OutboundCallResult(
                     ok=True,
                     status="RINGING",
                     session_id=sess.id,
                     channel_id=channel_id,
                     call_uuid=call_uuid,
                 )
+                if req.idempotency_key:
+                    self._idempotency_cache[req.idempotency_key] = res
+                return res
 
-            for _ in range(timeout_s):
-                await asyncio.sleep(1.0)
+            deadline = asyncio.get_running_loop().time() + timeout_s
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                if self.ari.websocket:
+                    try:
+                        raw_msg = await asyncio.wait_for(self.ari.websocket.recv(), timeout=min(1.0, remaining))
+                        ev = json.loads(raw_msg)
+                        ev_type = ev.get("type")
+                        ev_ch = ev.get("channel") or {}
+                        if ev_ch.get("id") == channel_id:
+                            if ev_type in {"ChannelStateChange", "StasisStart"} and str(ev_ch.get("state") or "") == "Up":
+                                res = OutboundCallResult(
+                                    ok=True,
+                                    status="ANSWERED",
+                                    session_id=sess.id,
+                                    channel_id=channel_id,
+                                    call_uuid=call_uuid,
+                                )
+                                if req.idempotency_key:
+                                    self._idempotency_cache[req.idempotency_key] = res
+                                return res
+                            if ev_type == "ChannelDestroyed":
+                                cause_txt = str(ev.get("cause_txt") or "").lower()
+                                final_st = "BUSY" if "busy" in cause_txt else "NO_ANSWER"
+                                session_svc.end_session(db, sess.id, interrupted=True)
+                                res = OutboundCallResult(
+                                    ok=False,
+                                    status=final_st,
+                                    session_id=sess.id,
+                                    channel_id=channel_id,
+                                    call_uuid=call_uuid,
+                                    error=f"Call ended before answer ({ev.get('cause_txt') or 'unanswered'})",
+                                )
+                                if req.idempotency_key:
+                                    self._idempotency_cache[req.idempotency_key] = res
+                                return res
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(min(1.0, remaining))
+
                 ch = await self.ari.send_command("GET", f"channels/{channel_id}")
                 if ch.get("status", 200) >= 400:
                     session_svc.end_session(db, sess.id, interrupted=True)
@@ -235,13 +290,16 @@ class OutboundCallService:
                         error="Call was declined, cancelled, or unanswered before answer",
                     )
                 if str(ch.get("state") or "") == "Up":
-                    return OutboundCallResult(
+                    res = OutboundCallResult(
                         ok=True,
                         status="ANSWERED",
                         session_id=sess.id,
                         channel_id=channel_id,
                         call_uuid=call_uuid,
                     )
+                    if req.idempotency_key:
+                        self._idempotency_cache[req.idempotency_key] = res
+                    return res
 
             await self.ari.hangup_channel(channel_id)
             session_svc.end_session(db, sess.id, interrupted=True)

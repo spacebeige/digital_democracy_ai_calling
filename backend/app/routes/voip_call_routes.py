@@ -54,6 +54,7 @@ class OriginateCallRequest(BaseModel):
     conversation_mode: str = Field(default="multilingual_assistant", max_length=64)
     session_metadata: dict[str, Any] = Field(default_factory=dict)
     initial_context: Optional[str] = Field(default=None, max_length=500)
+    idempotency_key: Optional[str] = Field(default=None, max_length=128)
 
 
 def _refresh_call_from_ari_and_db(call_rec: dict[str, Any], db: Session) -> dict[str, Any]:
@@ -179,6 +180,27 @@ def originate_outbound_call(
             detail=f"Invalid destination_extension '{ext}'. Only local extensions {sorted(_ALLOWED_LOCAL_EXTENSIONS)} are permitted.",
         )
 
+    if payload.idempotency_key:
+        with _calls_lock:
+            for existing in _calls_store.values():
+                if existing.get("idempotency_key") == payload.idempotency_key:
+                    return dict(existing)
+
+    # Validate endpoint reachability when ARI reports endpoint state
+    try:
+        ep_code, ep_data = _ari_request("GET", f"endpoints/PJSIP/{ext}")
+        if ep_code == 200 and isinstance(ep_data, dict):
+            ep_state = str(ep_data.get("state") or "").lower()
+            if ep_state != "online":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"PJSIP/{ext} is currently '{ep_state}'. Register the SIP client before originating.",
+                )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
     db: Session = get_request_db(request)
     call_id = f"call-{uuid4().hex[:12]}"
     call_uuid = str(uuid4())
@@ -225,6 +247,7 @@ def originate_outbound_call(
         "caller_extension": "3000",
         "destination_extension": ext,
         "direction": "outbound",
+        "idempotency_key": payload.idempotency_key,
         "conversation_mode": payload.conversation_mode,
         "state": "INITIATING",
         "started_at": now_iso,

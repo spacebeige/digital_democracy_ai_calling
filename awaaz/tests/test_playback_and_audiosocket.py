@@ -262,3 +262,22 @@ class TestAudioSocketProtocol:
 
         l1.release()
         assert not lock_file.exists()
+
+    def test_outbound_consent_and_trunk_validation(self, monkeypatch):
+        from outbound_call_service import OutboundCallRequest, validate_outbound_destination
+
+        monkeypatch.delenv("OUTBOUND_SIP_TRUNK", raising=False)
+        monkeypatch.delenv("TWILIO_VOICE_ENABLED", raising=False)
+
+        assert validate_outbound_destination(OutboundCallRequest(destination="1002", destination_type="sip_extension")) is None
+        assert validate_outbound_destination(OutboundCallRequest(destination="9999", destination_type="sip_extension")) is not None
+
+        no_consent = validate_outbound_destination(
+            OutboundCallRequest(destination="+919876543210", destination_type="mobile_number", consent_given=False)
+        )
+        assert no_consent and "consent" in no_consent.lower()
+
+        no_trunk = validate_outbound_destination(
+            OutboundCallRequest(destination="+919876543210", destination_type="mobile_number", consent_given=True)
+        )
+        assert no_trunk and "OUTBOUND_SIP_TRUNK" in no_trunk
