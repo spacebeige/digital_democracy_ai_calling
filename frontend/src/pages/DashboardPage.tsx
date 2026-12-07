@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, MessageSquare, PhoneCall, Radio } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, MessageSquare, PhoneCall, PhoneForwarded, Radio } from 'lucide-react';
 import { apiClient } from '../api/client';
 import type { OpsOverview } from '../types/api';
 
@@ -7,18 +7,32 @@ function StatCard({
   label,
   value,
   sub,
-  accent = 'text-slate-100',
+  tone = 'default',
 }: {
   label: string;
   value: string | number;
   sub?: string;
-  accent?: string;
+  tone?: 'default' | 'success' | 'warning';
 }) {
+  const color =
+    tone === 'success'
+      ? 'var(--success)'
+      : tone === 'warning'
+      ? 'var(--warning)'
+      : 'var(--text-primary)';
   return (
-    <div className="rounded border border-slate-800 bg-slate-900 p-4">
-      <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">{label}</div>
-      <div className={`mt-1.5 text-2xl font-semibold tabular-nums ${accent}`}>{value}</div>
-      {sub && <div className="mt-1 text-[11px] text-slate-400">{sub}</div>}
+    <div className="awaaz-card">
+      <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+        {label}
+      </div>
+      <div className="mt-1.5 font-editorial text-4xl leading-none tabular-nums" style={{ color }}>
+        {value}
+      </div>
+      {sub && (
+        <div className="mt-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
@@ -30,13 +44,43 @@ export function DashboardPage() {
     refetchInterval: 30000,
   });
 
+  const { data: voipStatus } = useQuery<{
+    asterisk_reachable: boolean;
+    ari_connected: boolean;
+    asterisk_version?: string;
+    registered_extensions: Array<{ extension: string; state: string }>;
+  }>({
+    queryKey: ['dashboard-voip-status'],
+    queryFn: async () => (await apiClient.get('/api/v1/calls/status')).data,
+    refetchInterval: 15000,
+  });
+
+  const { data: callbacks } = useQuery<{
+    total: number;
+    items: Array<{
+      request_uuid: string;
+      destination: string;
+      preferred_language: string;
+      status: string;
+      attempts: number;
+    }>;
+  }>({
+    queryKey: ['dashboard-callbacks'],
+    queryFn: async () => (await apiClient.get('/api/v1/callbacks')).data,
+    refetchInterval: 20000,
+  });
+
   if (isLoading) {
-    return <div className="text-xs text-slate-400 font-mono">Loading operational telemetry...</div>;
+    return (
+      <div className="text-xs font-mono" style={{ color: 'var(--text-secondary)' }}>
+        Loading operational telemetry...
+      </div>
+    );
   }
 
   if (error || !data) {
     return (
-      <div className="rounded border border-red-900/60 bg-red-950/30 p-4 text-xs text-red-200">
+      <div className="awaaz-card text-xs" style={{ borderColor: 'var(--error)', color: 'var(--error)' }}>
         Failed to load dashboard overview: {error instanceof Error ? error.message : 'Unknown error'}
       </div>
     );
@@ -44,83 +88,88 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="Total Grievances" value={data.grievances.total} sub={`${data.grievances.open} open`} />
-        <StatCard
-          label="Resolved Grievances"
-          value={data.grievances.resolved}
-          accent="text-emerald-400"
-        />
+        <StatCard label="Resolved Grievances" value={data.grievances.resolved} tone="success" />
         <StatCard
           label="Emergency Escalations"
           value={data.grievances.emergency_escalations}
-          accent="text-amber-400"
+          tone="warning"
           sub="Urgency = CRITICAL"
         />
-        <StatCard
-          label="Voice Calls"
-          value={data.calls.total}
-          sub={`${data.calls.successful} non-terminated`}
-        />
+        <StatCard label="Voice Calls" value={data.calls.total} sub={`${data.calls.successful} active / completed`} />
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* SMS Delivery Breakdown */}
-        <div className="rounded border border-slate-800 bg-slate-900 p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2">
-              <MessageSquare className="w-4 h-4 text-sky-400" />
+        <div className="awaaz-card space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider flex items-center gap-2">
+              <MessageSquare className="w-4 h-4" />
               SMS Delivery Status
             </h2>
-            <span className="text-xs font-mono text-slate-400">{data.sms.total} total</span>
+            <span className="text-xs font-mono" style={{ color: 'var(--text-secondary)' }}>
+              {data.sms.total} total
+            </span>
           </div>
           <div className="space-y-2 text-xs">
             {Object.keys(data.sms.by_status).length === 0 ? (
-              <div className="text-slate-500">No SMS records dispatched yet.</div>
+              <div style={{ color: 'var(--text-secondary)' }}>No SMS records dispatched yet.</div>
             ) : (
               Object.entries(data.sms.by_status).map(([st, count]) => (
-                <div key={st} className="flex items-center justify-between py-1 border-b border-slate-800/70">
-                  <span className="font-mono uppercase text-slate-300">{st}</span>
-                  <span className="font-mono font-semibold text-slate-100">{count}</span>
+                <div
+                  key={st}
+                  className="flex items-center justify-between py-1.5"
+                  style={{ borderBottom: '1px solid var(--border)' }}
+                >
+                  <span className="font-mono uppercase">{st}</span>
+                  <span className="font-mono font-bold">{count}</span>
                 </div>
               ))
             )}
-            <div className="pt-2 flex items-center justify-between text-[11px] text-slate-400">
+            <div className="pt-1 flex items-center justify-between text-[11px]" style={{ color: 'var(--text-secondary)' }}>
               <span>Opted-out contacts</span>
-              <span className="font-mono text-amber-300">{data.sms.opted_out_contacts}</span>
+              <span className="font-mono font-semibold">{data.sms.opted_out_contacts}</span>
             </div>
-            <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-secondary)' }}>
               <span>Webhook events processed</span>
-              <span className="font-mono text-slate-200">{data.sms.webhook_events}</span>
+              <span className="font-mono font-semibold">{data.sms.webhook_events}</span>
             </div>
           </div>
         </div>
 
-        {/* Provider Integration Status */}
-        <div className="rounded border border-slate-800 bg-slate-900 p-4 lg:col-span-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2 mb-3">
-            <Radio className="w-4 h-4 text-sky-400" />
-            Provider &amp; Subsystem Readiness
-          </h2>
+        {/* Provider & Telephony System Health */}
+        <div className="awaaz-card lg:col-span-2 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider flex items-center gap-2">
+              <Radio className="w-4 h-4" />
+              System Health &amp; Telephony Readiness
+            </h2>
+            <div className="flex items-center gap-2 text-[11px] font-mono">
+              <span className="px-2.5 py-0.5 rounded-full" style={{ backgroundColor: 'var(--secondary)' }}>
+                ASTERISK: {voipStatus?.asterisk_reachable ? 'ONLINE' : 'OFFLINE'}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full" style={{ backgroundColor: 'var(--secondary)' }}>
+                ARI: {voipStatus?.ari_connected ? 'CONNECTED' : 'DISCONNECTED'}
+              </span>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {Object.entries(data.integrations).map(([key, val]) => {
               const isConfigured = val === 'configured' || val === 'local_static';
               return (
                 <div
                   key={key}
-                  className="flex items-center justify-between rounded border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs"
+                  className="flex items-center justify-between awaaz-control px-3.5 py-2.5 text-xs"
+                  style={{ backgroundColor: 'var(--surface-elevated)', border: '1px solid var(--border)' }}
                 >
-                  <span className="font-mono text-slate-300">{key}</span>
+                  <span className="font-mono">{key}</span>
                   <span
-                    className={`inline-flex items-center gap-1 font-mono text-[11px] uppercase ${
-                      isConfigured ? 'text-emerald-400' : 'text-amber-300'
-                    }`}
+                    className="inline-flex items-center gap-1 font-mono text-[11px] uppercase font-semibold"
+                    style={{ color: isConfigured ? 'var(--success)' : 'var(--warning)' }}
                   >
-                    {isConfigured ? (
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    ) : (
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                    )}
+                    {isConfigured ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
                     {val}
                   </span>
                 </div>
@@ -130,34 +179,70 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Recent Activity */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded border border-slate-800 bg-slate-900 p-4">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2 mb-3">
-            <PhoneCall className="w-4 h-4 text-sky-400" />
+      {/* Callback Queue + Recent Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className="awaaz-card space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider flex items-center gap-2">
+              <PhoneForwarded className="w-4 h-4" />
+              Callback Queue
+            </h2>
+            <span className="text-xs font-mono" style={{ color: 'var(--text-secondary)' }}>
+              {callbacks?.total ?? 0} total
+            </span>
+          </div>
+          {!callbacks || callbacks.items.length === 0 ? (
+            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              No callback requests queued.
+            </div>
+          ) : (
+            <div className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
+              {callbacks.items.slice(0, 6).map((cb) => (
+                <div key={cb.request_uuid} className="py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono font-semibold truncate">{cb.destination}</div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      lang: {cb.preferred_language} · attempts: {cb.attempts}
+                    </div>
+                  </div>
+                  <span
+                    className="px-2 py-0.5 rounded-full font-mono text-[10px] uppercase font-bold"
+                    style={{ backgroundColor: 'var(--secondary)' }}
+                  >
+                    {cb.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="awaaz-card space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider flex items-center gap-2">
+            <PhoneCall className="w-4 h-4" />
             Recent Grievances / Calls
           </h2>
           {data.recent_activity.complaints.length === 0 ? (
-            <div className="text-xs text-slate-500">No recent complaints recorded.</div>
+            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              No recent complaints recorded.
+            </div>
           ) : (
-            <div className="divide-y divide-slate-800 text-xs">
+            <div className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
               {data.recent_activity.complaints.map((c) => (
                 <div key={c.id} className="py-2 flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="font-mono text-slate-200">
+                    <div className="font-mono font-semibold">
                       #{c.id} · {c.department}
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate">
+                    <div className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
                       session: {c.session_id || 'n/a'}
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <span className="inline-block rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] uppercase text-slate-200">
+                    <span className="px-2 py-0.5 rounded-full font-mono text-[10px] uppercase" style={{ backgroundColor: 'var(--secondary)' }}>
                       {c.status}
                     </span>
-                    {c.urgency && (
-                      <div className="text-[10px] font-mono text-amber-300 mt-0.5">{c.urgency}</div>
-                    )}
+                    {c.urgency && <div className="text-[10px] font-mono mt-0.5">{c.urgency}</div>}
                   </div>
                 </div>
               ))}
@@ -165,22 +250,26 @@ export function DashboardPage() {
           )}
         </div>
 
-        <div className="rounded border border-slate-800 bg-slate-900 p-4">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2 mb-3">
-            <MessageSquare className="w-4 h-4 text-sky-400" />
+        <div className="awaaz-card space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider flex items-center gap-2">
+            <MessageSquare className="w-4 h-4" />
             Recent SMS Dispatches
           </h2>
           {data.recent_activity.sms.length === 0 ? (
-            <div className="text-xs text-slate-500">No recent SMS dispatches.</div>
+            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              No recent SMS dispatches.
+            </div>
           ) : (
-            <div className="divide-y divide-slate-800 text-xs">
+            <div className="divide-y text-xs" style={{ borderColor: 'var(--border)' }}>
               {data.recent_activity.sms.map((s) => (
                 <div key={s.id} className="py-2 flex items-center justify-between gap-2">
                   <div>
-                    <div className="font-mono text-slate-200">{s.ticket_id}</div>
-                    <div className="text-[11px] text-slate-400">{s.to_number}</div>
+                    <div className="font-mono font-semibold">{s.ticket_id}</div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      {s.to_number}
+                    </div>
                   </div>
-                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] uppercase text-sky-300">
+                  <span className="px-2 py-0.5 rounded-full font-mono text-[10px] uppercase" style={{ backgroundColor: 'var(--secondary)' }}>
                     {s.status}
                   </span>
                 </div>

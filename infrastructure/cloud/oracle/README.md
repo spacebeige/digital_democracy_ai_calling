@@ -11,3 +11,8 @@ Target: `VM.Standard.A1.Flex` (Ubuntu ARM64, Always Free eligible up to 2 OCPUs 
 2. Run `./bootstrap.sh` and `./setup_firewall.sh`.
 3. Place `.env` in the repo root (never commit secrets) and issue TLS certs via `certbot`.
 4. Run `./deploy.sh` and install `systemd/awaaz-stack.service` for automatic reboot recovery.
+
+## Cost Protection & Rollback
+- **Always Free Target:** `VM.Standard.A1.Flex` (up to 2 OCPUs / 12 GB RAM within tenancy eligibility) + Nginx TLS reverse proxy (avoids paid OCI Load Balancer).
+- **Potentially Chargeable External Resources:** Groq API, Sarvam API, Twilio SMS/Voice, NeonDB beyond free-tier storage/compute, and custom DNS/outbound data transfer if exceeded.
+- **Rollback:** Run `./rollback.sh <previous_git_commit>` to revert and redeploy.

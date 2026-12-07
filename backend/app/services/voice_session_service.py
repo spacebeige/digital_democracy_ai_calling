@@ -760,12 +760,26 @@ def process_turn(
         if ticket_row.ticket_number not in ctx.ticket_references:
             ctx.ticket_references.append(ticket_row.ticket_number)
 
+        from datetime import timedelta
+
+        sla_days = {
+            "DEPT_WATER_001": 3,
+            "DEPT_ELEC_001": 2,
+            "DEPT_SAN_001": 2,
+            "DEPT_ROADS_001": 7,
+            "DEPT_FOOD_001": 5,
+            "DEPT_SOC_001": 7,
+            "DEPT_HOUS_001": 10,
+            "DEPT_AGRI_001": 7,
+        }.get(dept_code, 5)
+        est_date_str = (datetime.utcnow() + timedelta(days=sla_days)).strftime("%d %B %Y")
+
         deadline_phrase = {
-            "hi": "अपेक्षित समाधान तिथि अभी निर्धारित नहीं हुई है।",
-            "mr": "अपेक्षित निवारण तारीख अद्याप निश्चित झालेली नाही.",
-            "hinglish": "Expected resolution date abhi confirm nahi hui hai.",
-            "en": "The expected resolution timeline has not yet been confirmed.",
-        }.get(lang, "The expected resolution timeline has not yet been confirmed.")
+            "hi": f"अनुमानित समाधान तिथि {est_date_str} है। क्या मैं आपकी कोई और सहायता कर सकता हूँ?",
+            "mr": f"अंदाजित निवारण तारीख {est_date_str} आहे. मी तुम्हाला आणखी काही मदत करू शकतो का?",
+            "hinglish": f"Estimated resolution date {est_date_str} hai. Kya main aapki koi aur madad kar sakta hoon?",
+            "en": f"The estimated resolution date is {est_date_str}. Is there anything else I can help you with?",
+        }.get(lang, f"The estimated resolution date is {est_date_str}. Is there anything else I can help you with?")
         reply = _localized_reply(
             lang,
             "registered",
@@ -774,7 +788,16 @@ def process_turn(
             deadline_phrase=deadline_phrase,
         )
         sess.status = SessionState.LISTENING.value
-        _log_event(db, session_id, "GRIEVANCE_REGISTERED", {"ticket_number": ticket_row.ticket_number, "department": dept_code})
+        _log_event(
+            db,
+            session_id,
+            "GRIEVANCE_REGISTERED",
+            {
+                "ticket_number": ticket_row.ticket_number,
+                "department": dept_code,
+                "estimated_resolution_date": est_date_str,
+            },
+        )
 
         # Multilingual SMS notification (never rolls back ticket, never sends to SIP extension)
         try:
@@ -789,7 +812,7 @@ def process_turn(
                 language=lang,
                 summary=g_state.issue_summary or ticket_row.description,
                 department=dept_name,
-                expected_resolution_date=None,
+                expected_resolution_date=est_date_str,
             )
             _log_event(db, session_id, "SMS_NOTIFICATION", sms_res)
         except Exception:
