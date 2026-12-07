@@ -344,3 +344,27 @@ def hangup_call(
         details=f"final_state={rec['state']}",
     )
     return _refresh_call_from_ari_and_db(dict(rec), db)
+
+
+@router.get("/webrtc-config")
+def get_webrtc_config(
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(Role.ADMIN, Role.OPERATOR, Role.DEPARTMENT_OFFICER, Role.ANALYST, Role.CITIZEN)
+    ),
+) -> dict[str, Any]:
+    """Return WebRTC SIP-over-WS/WSS connection config for authenticated browser calling."""
+    ws_url = os.getenv("WEBRTC_WS_URL", "ws://127.0.0.1:8088/ws")
+    sip_domain = os.getenv("WEBRTC_SIP_DOMAIN", os.getenv("ASTERISK_HOST", "127.0.0.1"))
+    ext = os.getenv("WEBRTC_SIP_EXTENSION", "2001")
+    secret = os.getenv("WEBRTC_SIP_PASSWORD", "browser_webrtc_local_2001")
+    stun_url = os.getenv("WEBRTC_STUN_URL", "stun:stun.l.google.com:19302")
+    return {
+        "ws_url": ws_url,
+        "sip_domain": sip_domain,
+        "extension": ext,
+        "authorization_user": ext,
+        "password": secret,
+        "target_uri": f"sip:3000@{sip_domain}",
+        "ice_servers": [{"urls": stun_url}],
+        "user": principal.username,
+    }
