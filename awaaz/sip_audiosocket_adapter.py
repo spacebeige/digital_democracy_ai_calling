@@ -94,7 +94,7 @@ class SIPAudioSocketAdapter:
         self._call_resources: dict[str, dict[str, str]] = {}
         self._vads: dict[str, VADProcessor] = {}
         self._ratecv_states: dict[str, tuple] = {}
-        self._rx_logged: set[str] = set()
+        self._rx_frame_counts: dict[str, int] = {}
         self._lock = SingleInstanceLock(AWAAZ_DIR / ".sip_adapter.pid")
 
     async def run(self) -> None:
@@ -106,12 +106,7 @@ class SIPAudioSocketAdapter:
             audiosocket_host = os.getenv("AUDIOSOCKET_HOST", "0.0.0.0")
             audiosocket_port = int(os.getenv("AUDIOSOCKET_PORT", "8090"))
             server = await asyncio.start_server(_handle_audiosocket, audiosocket_host, audiosocket_port)
-            logger.info(
-                "[CALL] SIPAudioSocketAdapter ready (engine=live_conversation.py, media_dir=%s, AudioSocket=%s:%s)",
-                self.playback_mgr.media_dir,
-                audiosocket_host,
-                audiosocket_port,
-            )
+            logger.info("[AUDIOSOCKET] Listening on %s:%s", audiosocket_host, audiosocket_port)
 
             ari_task = asyncio.create_task(self._ari_loop())
             workers = [asyncio.create_task(self._worker(i)) for i in range(4)]
@@ -119,9 +114,13 @@ class SIPAudioSocketAdapter:
                 await asyncio.gather(ari_task, server.serve_forever(), *workers)
         finally:
             self._lock.release()
+            try:
+                (AWAAZ_DIR / ".sip_adapter.pid").unlink(missing_ok=True)
+            except OSError:
+                pass
 
     async def _ari_loop(self) -> None:
-        """Maintain persistent ARI WebSocket connection with automatic reconnect."""
+        """Maintain persistent ARI WebSocket connection with startup validation and reconnect."""
         async def _on_event(event_type: str, event: dict):
             if event_type == "StasisStart":
                 await self._on_stasis_start(event)
@@ -132,13 +131,19 @@ class SIPAudioSocketAdapter:
             try:
                 ok = await self.ari.connect()
                 if ok:
+                    if await self.ari.is_app_registered():
+                        logger.info("[ARI] Application %s registered", self.ari.stasis_app)
+                        logger.info("[READY] AWAAZ inbound calling ready (engine=live_conversation.py, media_dir=%s)", self.playback_mgr.media_dir)
+                    else:
+                        logger.error("[ARI] Application %s NOT registered in Asterisk", self.ari.stasis_app)
                     await self.ari.listen_events(_on_event)
+                    logger.warning("[ARI] WebSocket stream ended; reconnecting in 3s...")
                 else:
-                    logger.warning("[CALL] ARI connection failed; retrying in 3s...")
+                    logger.warning("[ARI] Connection failed; retrying in 3s...")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.warning("[CALL] ARI loop disconnected (%s); reconnecting in 3s...", exc)
+                logger.warning("[ARI] Loop error (%s); reconnecting in 3s...", exc)
             await self.ari.disconnect()
             await asyncio.sleep(3.0)
 
@@ -252,7 +257,7 @@ class SIPAudioSocketAdapter:
     async def _finalize_session(self, session: AWAAZSession, *, interrupted: bool) -> None:
         self._vads.pop(session.session_id, None)
         self._ratecv_states.pop(session.session_id, None)
-        self._rx_logged.discard(session.session_id)
+        self._rx_frame_counts.pop(session.session_id, None)
 
         pair = self._db_sessions.pop(session.session_id, None)
         if pair:
@@ -303,13 +308,18 @@ class SIPAudioSocketAdapter:
 
             res = self._call_resources.get(session.session_id, {})
             call_uuid = res.get("call_uuid", session.session_id)
-            if session.session_id not in self._rx_logged:
-                self._rx_logged.add(session.session_id)
+            cnt = self._rx_frame_counts.get(session.session_id, 0) + 1
+            self._rx_frame_counts[session.session_id] = cnt
+            if cnt == 1 or cnt % 100 == 0:
+                samples = np.frombuffer(raw_audio_bytes, dtype=np.int16) if len(raw_audio_bytes) >= 2 else np.array([0], dtype=np.int16)
+                rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if len(samples) else 0.0
                 logger.info(
-                    "[AUDIO_RX] call_id=%s session_id=%s first_frame_bytes=%s",
+                    "[AUDIO_RX] call_id=%s session_id=%s frames=%d bytes=%d rms=%.1f",
                     call_uuid,
                     session.session_id,
+                    cnt,
                     len(raw_audio_bytes),
+                    rms,
                 )
 
             pcm_16k = self._normalize_pcm_to_16k(session.session_id, raw_audio_bytes)

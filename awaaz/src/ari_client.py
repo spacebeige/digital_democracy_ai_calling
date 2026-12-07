@@ -61,12 +61,17 @@ class ARIClient:
                 if resp.status != 200:
                     logger.error(f"ARI HTTP endpoint failed: {resp.status}")
                     return False
-                logger.info("ARI HTTP endpoint OK")
+                logger.info("[ARI] HTTP authentication successful")
 
             # Connect WebSocket (bypass HTTP proxy for localhost ARI)
-            self.websocket = await websockets.connect(self.ws_url, proxy=None)
+            self.websocket = await websockets.connect(
+                self.ws_url,
+                proxy=None,
+                ping_interval=20,
+                ping_timeout=20,
+            )
             self.running = True
-            logger.info("ARI WebSocket connected")
+            logger.info("[ARI] WebSocket connected")
             return True
 
         except Exception as e:
@@ -80,10 +85,16 @@ class ARIClient:
         """Disconnect from ARI."""
         self.running = False
         if self.websocket:
-            await self.websocket.close()
+            try:
+                await asyncio.wait_for(self.websocket.close(), timeout=2.0)
+            except Exception:
+                pass
             self.websocket = None
         if self.http_session:
-            await self.http_session.close()
+            try:
+                await asyncio.wait_for(self.http_session.close(), timeout=2.0)
+            except Exception:
+                pass
             self.http_session = None
         logger.info("ARI disconnected")
 

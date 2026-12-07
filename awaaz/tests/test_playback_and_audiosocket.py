@@ -141,3 +141,48 @@ class TestAudioSocketProtocol:
         pcm_16k_2 = adapter._normalize_pcm_to_16k("sess-rate", pcm_8k_20ms)
         assert 636 <= len(pcm_16k_1) <= 640
         assert len(pcm_16k_2) == 640  # subsequent 20ms chunks @ 16kHz
+
+    def test_audiosocket_partial_tcp_reads_and_multiple_frames_in_one_chunk(self):
+        async def _run():
+            store = SessionStore()
+            sess = await store.create("ch-partial")
+            call_uuid = str(uuid.uuid4())
+            await store.bind_uuid(sess.session_id, call_uuid)
+
+            q: asyncio.Queue = asyncio.Queue()
+            reader = asyncio.StreamReader()
+
+            u_bytes = uuid.UUID(call_uuid).bytes
+            f1 = struct.pack(">BH", 0x01, len(u_bytes)) + u_bytes
+            pcm1 = b"\x11\x22" * 160
+            pcm2 = b"\x33\x44" * 160
+            f2 = struct.pack(">BH", 0x10, len(pcm1)) + pcm1
+            f3 = struct.pack(">BH", 0x10, len(pcm2)) + pcm2
+            f4 = struct.pack(">BH", 0x00, 0)
+
+            # Feed partial UUID header first, then combined frames + hangup
+            reader.feed_data(f1[:5])
+            reader.feed_data(f1[5:] + f2 + f3 + f4)
+            reader.feed_eof()
+
+            class _DummyWriter:
+                def write(self, data): pass
+                async def drain(self): pass
+                def close(self): pass
+                async def wait_closed(self): pass
+
+            await AudioSocketHandler(reader, _DummyWriter(), store, q).handle()
+            s1, d1 = await q.get()
+            s2, d2 = await q.get()
+            assert s1 == s2 == sess.session_id
+            assert d1 == pcm1 and d2 == pcm2
+
+        asyncio.run(_run())
+
+    def test_per_session_vad_isolation(self):
+        from src.vad import VADProcessor
+
+        v1 = VADProcessor(aggressiveness=2, silence_ms=700, sample_rate=16000)
+        v2 = VADProcessor(aggressiveness=2, silence_ms=700, sample_rate=16000)
+        assert v1 is not v2
+        assert v1.audio_buffer is not v2.audio_buffer
