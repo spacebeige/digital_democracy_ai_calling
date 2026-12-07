@@ -110,6 +110,7 @@ CORS_ORIGINS = [
     ).split(",")
     if origin.strip()
 ]
+CORS_ORIGIN_REGEX = os.getenv("CORS_ORIGIN_REGEX", r"https://[a-zA-Z0-9-]+\.pages\.dev").strip()
 
 
 def get_integration_status() -> dict:

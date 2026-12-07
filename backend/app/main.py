@@ -2,7 +2,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.config import CORS_ORIGINS, EXPOSE_DOCS, QR_IMAGE_DIR, get_integration_status
+from app.config import CORS_ORIGIN_REGEX, CORS_ORIGINS, EXPOSE_DOCS, QR_IMAGE_DIR, get_integration_status
 from app.database import Base, engine, verify_database_connection
 from app.middleware.db_middleware import DatabaseSessionMiddleware
 from app.middleware.observability_middleware import ObservabilityAndRateLimitMiddleware
@@ -30,6 +30,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=CORS_ORIGIN_REGEX or None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID", "X-Bootstrap-Secret"],
