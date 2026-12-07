@@ -41,7 +41,7 @@ class AudioSocketHandler:
                 if len(frame_data) == 16
                 else frame_data.hex()
             )
-            logger.info(f"AudioSocket connected: {channel_uuid}")
+            logger.info(f"[AUDIOSOCKET_CONNECTED] [UUID_RECEIVED] uuid={channel_uuid}")
 
             # Get or create session (prefer UUID bound in StasisStart)
             self.session = await self.sessions.get_by_uuid(channel_uuid)
@@ -59,6 +59,7 @@ class AudioSocketHandler:
         except Exception as e:
             logger.error(f"AudioSocket error: {e}", exc_info=True)
         finally:
+            logger.info(f"[AUDIO_SOCKET_CLOSED] session_id={self.channel_id}")
             try:
                 self.writer.close()
                 await self.writer.wait_closed()
@@ -130,3 +131,15 @@ class AudioSocketHandler:
             await self.writer.drain()
         except Exception as e:
             logger.error(f"Frame send error: {e}")
+
+    async def send_audio_pcm(self, pcm_bytes: bytes, sample_rate: int = 8000) -> int:
+        """Encode and transmit PCM16 mono frames (0x10=8kHz, 0x12=16kHz) over AudioSocket."""
+        frame_type = 0x12 if sample_rate == 16000 else 0x10
+        chunk_bytes = 640 if sample_rate == 16000 else 320
+        sent = 0
+        for offset in range(0, len(pcm_bytes), chunk_bytes):
+            chunk = pcm_bytes[offset:offset + chunk_bytes]
+            if chunk:
+                await self._send_frame(frame_type, chunk)
+                sent += 1
+        return sent

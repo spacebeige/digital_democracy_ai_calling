@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import audioop
 import fcntl
+import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import time
@@ -95,6 +97,9 @@ class SIPAudioSocketAdapter:
         self._vads: dict[str, VADProcessor] = {}
         self._ratecv_states: dict[str, tuple] = {}
         self._rx_frame_counts: dict[str, int] = {}
+        self._rx_byte_counts: dict[str, int] = {}
+        self._diag_enabled = os.getenv("AWAAZ_DIAGNOSTIC_RECORDINGS", "1").lower() in {"1", "true", "yes"}
+        self._diag_root = Path(self.playback_mgr.media_dir) / "calls"
         self._lock = SingleInstanceLock(AWAAZ_DIR / ".sip_adapter.pid")
 
     async def run(self) -> None:
@@ -265,6 +270,7 @@ class SIPAudioSocketAdapter:
         self._vads.pop(session.session_id, None)
         self._ratecv_states.pop(session.session_id, None)
         self._rx_frame_counts.pop(session.session_id, None)
+        self._rx_byte_counts.pop(session.session_id, None)
 
         pair = self._db_sessions.pop(session.session_id, None)
         if pair:
@@ -285,12 +291,60 @@ class SIPAudioSocketAdapter:
         self.playback_mgr.cleanup_session_files(session.session_id)
         await self.sessions.remove(session.session_id)
 
+    def _record_turn_diagnostics(
+        self,
+        *,
+        db_session_id: str,
+        call_uuid: str,
+        caller_ext: str,
+        turn_num: int,
+        in_wav: str,
+        out_wav: str,
+        meta_entry: dict,
+    ) -> None:
+        """Persist optional per-turn diagnostic audio & latency metadata under awaaz/media/calls/{session_id}/."""
+        if not self._diag_enabled:
+            return
+        try:
+            call_dir = self._diag_root / db_session_id
+            call_dir.mkdir(parents=True, exist_ok=True)
+            if in_wav and os.path.exists(in_wav):
+                shutil.copy2(in_wav, call_dir / f"turn_{turn_num:03d}_stt_input.wav")
+            if out_wav and os.path.exists(out_wav):
+                shutil.copy2(out_wav, call_dir / f"turn_{turn_num:03d}_tts_raw.wav")
+
+            meta_path = call_dir / "metadata.json"
+            if meta_path.exists():
+                doc = json.loads(meta_path.read_text(encoding="utf-8"))
+            else:
+                doc = {
+                    "session_id": db_session_id,
+                    "call_uuid": call_uuid,
+                    "caller_extension": caller_ext,
+                    "turns": [],
+                }
+            doc["turns"].append({"turn": turn_num, **meta_entry})
+            meta_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # Retention: keep at most 20 most recent call diagnostic folders
+            dirs = sorted(
+                [p for p in self._diag_root.iterdir() if p.is_dir()],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for old_dir in dirs[20:]:
+                shutil.rmtree(old_dir, ignore_errors=True)
+        except Exception as exc:
+            logger.warning("Diagnostic recording write skipped: %s", exc)
+
     def _normalize_pcm_to_16k(self, session_id: str, audio_bytes: bytes) -> bytes:
         """Resample 8kHz AudioSocket frames (<=320B) to 16kHz PCM16 for VAD/Whisper."""
         if len(audio_bytes) <= 320 and len(audio_bytes) % 2 == 0:
             state = self._ratecv_states.get(session_id)
             converted, new_state = audioop.ratecv(audio_bytes, 2, 1, 8000, 16000, state)
             self._ratecv_states[session_id] = new_state
+            if getattr(self, "_rx_frame_counts", {}).get(session_id, 0) == 1:
+                logger.info("[AUDIO_RESAMPLE] session_id=%s src_sr=8000 dst_sr=16000 in_bytes=%d out_bytes=%d", session_id, len(audio_bytes), len(converted))
             return converted
         return audio_bytes
 
@@ -317,17 +371,24 @@ class SIPAudioSocketAdapter:
             call_uuid = res.get("call_uuid", session.session_id)
             cnt = self._rx_frame_counts.get(session.session_id, 0) + 1
             self._rx_frame_counts[session.session_id] = cnt
+            total_bytes = self._rx_byte_counts.get(session.session_id, 0) + len(raw_audio_bytes)
+            self._rx_byte_counts[session.session_id] = total_bytes
             if cnt == 1 or cnt % 100 == 0:
                 samples = np.frombuffer(raw_audio_bytes, dtype=np.int16) if len(raw_audio_bytes) >= 2 else np.array([0], dtype=np.int16)
                 rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2))) if len(samples) else 0.0
+                peak = int(np.max(np.abs(samples))) if len(samples) else 0
+                vad_active = getattr(self._vads.get(session.session_id), "in_speech", False)
+                state_tag = "[AUDIO_RX_ACTIVE]" if rms > 50.0 else "[AUDIO_RX_SILENCE]"
                 logger.info(
-                    "[AUDIO_RX] call_uuid=%s database_session_id=%s frame_type=0x10 frames=%d bytes=%d rms=%.1f vad_active=%s",
+                    "[AUDIO_RX] [AUDIO_RX_RMS] %s call_uuid=%s database_session_id=%s frame_type=0x10 frames=%d total_bytes=%d rms=%.1f peak=%d vad_active=%s",
+                    state_tag,
                     call_uuid,
                     (self._db_sessions.get(session.session_id) or (None, None))[1],
                     cnt,
-                    len(raw_audio_bytes),
+                    total_bytes,
                     rms,
-                    getattr(self._vads.get(session.session_id), "in_speech", False),
+                    peak,
+                    vad_active,
                 )
 
             pcm_16k = self._normalize_pcm_to_16k(session.session_id, raw_audio_bytes)
@@ -349,21 +410,29 @@ class SIPAudioSocketAdapter:
             out_wav = os.path.join(tempfile.gettempdir(), f"awaaz_sip_out_{session.session_id[:8]}_{uuid.uuid4().hex[:6]}.wav")
             try:
                 write_pcm16_wav(in_wav, utterance.tobytes(), sample_rate=16000, channels=1)
+                speech_dur_s = len(utterance) / 16000.0
+                logger.info(
+                    "[STT_START] [STT_AUDIO_READY] call_id=%s session_id=%s sr=16000 duration_s=%.2f bytes=%d",
+                    call_uuid,
+                    db_sid,
+                    speech_dur_s,
+                    os.path.getsize(in_wav),
+                )
 
                 t_stt = time.monotonic()
-                logger.info("[STT_START] call_id=%s session_id=%s", call_uuid, db_sid)
                 stt_res = await asyncio.wait_for(self.engine.stt.transcribe(in_wav, language="auto"), timeout=20.0)
+                stt_ms = (time.monotonic() - t_stt) * 1000
                 if not stt_res or not (stt_res.text or "").strip():
-                    logger.info("[STT_DONE] call_id=%s session_id=%s empty=True", call_uuid, db_sid)
+                    logger.info("[STT_DONE] call_id=%s session_id=%s empty=True elapsed_ms=%.0f", call_uuid, db_sid, stt_ms)
                     continue
                 transcript = stt_res.text.strip()
                 logger.info(
-                    "[STT_DONE] call_id=%s session_id=%s lang=%s elapsed_ms=%.0f text=%r",
+                    "[STT_DONE] [STT_LANGUAGE] [STT_TEXT] call_id=%s session_id=%s lang=%s elapsed_ms=%.0f text=%r",
                     call_uuid,
                     db_sid,
                     stt_res.detected_language,
-                    (time.monotonic() - t_stt) * 1000,
-                    transcript[:80],
+                    stt_ms,
+                    transcript[:120],
                 )
 
                 if not session.is_active:
@@ -385,13 +454,14 @@ class SIPAudioSocketAdapter:
                     ),
                     timeout=25.0,
                 )
+                nlp_ms = (time.monotonic() - t_nlp) * 1000
                 logger.info(
                     "[NLP_DONE] [DB_COMMIT] call_id=%s session_id=%s workflow=%s ticket=%s elapsed_ms=%.0f",
                     call_uuid,
                     db_sid,
                     turn_result.get("active_workflow"),
                     turn_result.get("ticket_number"),
-                    (time.monotonic() - t_nlp) * 1000,
+                    nlp_ms,
                 )
 
                 if not session.is_active:
@@ -407,10 +477,39 @@ class SIPAudioSocketAdapter:
                     self.engine.tts.synthesize(reply, out_wav, language=tts_lang),
                     timeout=20.0,
                 )
-                logger.info("[TTS_DONE] call_id=%s session_id=%s ok=%s elapsed_ms=%.0f", call_uuid, db_sid, tts_ok, (time.monotonic() - t_tts) * 1000)
+                tts_ms = (time.monotonic() - t_tts) * 1000
+                logger.info("[TTS_DONE] call_id=%s session_id=%s ok=%s elapsed_ms=%.0f", call_uuid, db_sid, tts_ok, tts_ms)
 
+                pb_ms = 0.0
                 if tts_ok and os.path.exists(out_wav) and session.is_active:
+                    data_info, sr_info = sf.read(out_wav, dtype="int16")
+                    ch_info = 1 if data_info.ndim == 1 else data_info.shape[1]
+                    logger.info("[TTS_FORMAT] call_id=%s session_id=%s sr=%d channels=%d samples=%d", call_uuid, db_sid, sr_info, ch_info, len(data_info))
+                    t_pb = time.monotonic()
                     await self._play_wav_over_ari(session, out_wav, call_uuid)
+                    pb_ms = (time.monotonic() - t_pb) * 1000
+
+                self._record_turn_diagnostics(
+                    db_session_id=db_sid,
+                    call_uuid=call_uuid,
+                    caller_ext=session.caller_ani,
+                    turn_num=session.turn_number,
+                    in_wav=in_wav,
+                    out_wav=out_wav,
+                    meta_entry={
+                        "audio_format": "pcm16",
+                        "sample_rate": 16000,
+                        "speech_duration_s": round(speech_dur_s, 3),
+                        "stt_transcript": transcript,
+                        "nlp_response": reply,
+                        "detected_language": reply_lang,
+                        "stt_latency_ms": round(stt_ms, 1),
+                        "nlp_latency_ms": round(nlp_ms, 1),
+                        "tts_latency_ms": round(tts_ms, 1),
+                        "playback_ms": round(pb_ms, 1),
+                        "playback_completed": bool(tts_ok),
+                    },
+                )
 
                 if turn_result.get("ticket_number"):
                     self._log_sms_status_for_sip_ticket(session, turn_result["ticket_number"])

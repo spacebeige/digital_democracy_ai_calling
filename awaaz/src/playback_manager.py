@@ -121,12 +121,13 @@ class PlaybackManager:
             playback_id = await ari_client.play_sound(session.channel_id, sound_file)
 
             if playback_id:
+                logger.info(f"[PLAYBACK_STARTED] session_id={session.session_id} playback_id={playback_id}")
                 duration_sec = len(ulaw_audio) / 8000.0
                 await ari_client.wait_for_playback(
                     playback_id,
                     timeout=max(duration_sec + 5.0, 10.0),
                 )
-                logger.info(f"Playback complete for {session.session_id}")
+                logger.info(f"[PLAYBACK_DONE] session_id={session.session_id} playback_id={playback_id}")
                 return playback_id
 
             logger.error("Play sound returned no playback_id")

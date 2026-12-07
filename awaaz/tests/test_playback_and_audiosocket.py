@@ -193,3 +193,44 @@ class TestAudioSocketProtocol:
         v2 = VADProcessor(aggressiveness=2, silence_ms=700, sample_rate=16000)
         assert v1 is not v2
         assert v1.audio_buffer is not v2.audio_buffer
+
+    def test_audiosocket_outbound_send_audio_pcm_and_diagnostics(self, tmp_path):
+        from sip_audiosocket_adapter import SIPAudioSocketAdapter
+
+        async def _run():
+            sent_chunks = []
+
+            class _CaptureWriter:
+                def write(self, data):
+                    sent_chunks.append(data)
+                async def drain(self): pass
+                def close(self): pass
+                async def wait_closed(self): pass
+
+            handler = AudioSocketHandler(asyncio.StreamReader(), _CaptureWriter(), SessionStore(), asyncio.Queue())
+            n_frames = await handler.send_audio_pcm(b"\x01\x02" * 320, sample_rate=8000)
+            assert n_frames == 2  # 640 bytes = two 320-byte 8kHz frames
+            assert sent_chunks[0][0] == 0x10
+            assert struct.unpack(">H", sent_chunks[0][1:3])[0] == 320
+
+        asyncio.run(_run())
+
+        adapter = SIPAudioSocketAdapter.__new__(SIPAudioSocketAdapter)
+        adapter._diag_enabled = True
+        adapter._diag_root = tmp_path / "calls"
+        in_w = tmp_path / "in.wav"
+        out_w = tmp_path / "out.wav"
+        write_pcm16_wav(in_w, b"\x00\x01" * 160, sample_rate=16000, channels=1)
+        write_pcm16_wav(out_w, b"\x00\x02" * 160, sample_rate=16000, channels=1)
+        adapter._record_turn_diagnostics(
+            db_session_id="sess-diag-1",
+            call_uuid="call-diag-1",
+            caller_ext="1002",
+            turn_num=1,
+            in_wav=str(in_w),
+            out_wav=str(out_w),
+            meta_entry={"stt_transcript": "test", "nlp_response": "ok"},
+        )
+        assert (adapter._diag_root / "sess-diag-1" / "metadata.json").exists()
+        assert (adapter._diag_root / "sess-diag-1" / "turn_001_stt_input.wav").exists()
+        assert (adapter._diag_root / "sess-diag-1" / "turn_001_tts_raw.wav").exists()
